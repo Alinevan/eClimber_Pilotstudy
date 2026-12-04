@@ -160,8 +160,8 @@ This optional branch keeps the automatic EMG peak/force-valley detections and
 their force offset fixed, but lets you select the climbing-window start and
 end manually in the EMG and synchronized force/position plots. It writes a
 separate `manual_climbing_window_review_P##.csv` plus automatic/manual outcome
-and comparison tables under `output/summaries/`; the automatic report is not
-overwritten.
+and comparison tables under `output_manual_window_comparison/summaries/`; the
+automatic report and crops are read from `output/` and are not overwritten.
 
 The raw-data viewer can be run with:
 

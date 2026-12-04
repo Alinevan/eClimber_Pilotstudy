@@ -36,6 +36,9 @@ from .manual_synchronisation import (
 from . import emg_processing
 
 
+DEFAULT_REVIEW_OUTPUT_FOLDER = "output_manual_window_comparison"
+
+
 def _review_report_path(output_dir, participant):
     return output_dir / f"manual_climbing_window_review_{cfg.PARTICIPANT_PREFIX}{participant:02d}.csv"
 
@@ -321,6 +324,19 @@ def main():
     parser.add_argument("--data", type=Path, help="optional override for the configured data folder")
     parser.add_argument("--participant", type=int, help="participant number")
     parser.add_argument("--auto-report", type=Path, help="automatic report to use")
+    parser.add_argument(
+        "--source-output-folder",
+        default=cfg.OUTPUT_FOLDER,
+        help="folder containing the automatic crops/report (default: output)",
+    )
+    parser.add_argument(
+        "--output-folder",
+        default=DEFAULT_REVIEW_OUTPUT_FOLDER,
+        help=(
+            "separate folder for manual-review outputs "
+            f"(default: {DEFAULT_REVIEW_OUTPUT_FOLDER})"
+        ),
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8051)
     args = parser.parse_args()
@@ -332,21 +348,24 @@ def main():
     participant = args.participant if args.participant is not None else ask_participant(available)
     if participant not in available:
         raise SystemExit(f"Participant {participant} not found.")
-    summaries = output_subdirectory(root, "summaries", cfg.OUTPUT_FOLDER)
+    source_summaries = output_subdirectory(root, "summaries", args.source_output_folder)
+    summaries = output_subdirectory(root, "summaries", args.output_folder)
     data = data_loading.load_all(emg_dir, force_dir, participant)
     if not data:
         raise SystemExit("No recognised condition files for this participant.")
     from .manual_synchronisation import all_crops_saved
-    if not all_crops_saved(data, summaries, participant):
+    if not all_crops_saved(data, source_summaries, participant):
         raise SystemExit("Complete Stage 1 crops first with the normal workflow.")
-    _loaded, missing = _load_saved_crops(data, summaries, participant)
+    _loaded, missing = _load_saved_crops(data, source_summaries, participant)
     if missing:
         raise SystemExit("Saved crop files could not be loaded for: " + ", ".join(missing))
-    auto_report = args.auto_report or _report_path(summaries, participant)
+    auto_report = args.auto_report or _report_path(source_summaries, participant)
     if not _manual_report_is_reusable(auto_report, data):
         raise SystemExit(f"Automatic report is incomplete: {auto_report}")
     manual_report = _review_report_path(summaries, participant)
     app = create_review_app(data, auto_report, manual_report)
+    print(f"Automatic input folder: {source_summaries.parent}")
+    print(f"Manual-review output folder: {summaries.parent}")
     print(f"Automatic report: {auto_report}")
     print(f"Manual comparison report: {manual_report}")
     print("Save every condition, then stop the server with Ctrl+C to calculate comparisons.")
