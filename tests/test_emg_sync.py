@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 from emg_force.cli import _manual_report_is_reusable
+from emg_force.manual_window_review import _comparison_table, _manual_result
 from emg_force.manual_synchronisation import (
     _manual_climbing_window_result,
     _saved_sync_result,
@@ -15,6 +16,45 @@ from emg_force.synchronisation import synchronize_from_report
 
 
 class EmgSyncCheckpointTests(unittest.TestCase):
+    def test_manual_review_keeps_peak_alignment_and_changes_window(self):
+        automatic = {
+            "offset_s": 2.0,
+            "analysis_start_s": 5.0,
+            "analysis_end_s": 8.0,
+            "emg_peaks_s": [1.0, 2.0, 3.0],
+            "force_peaks_s": [0.0, 1.0, 2.0],
+            "synchronised": True,
+        }
+
+        result, error = _manual_result(automatic, [4.0, 9.0], [5.0, 7.0])
+
+        self.assertIsNone(error)
+        self.assertEqual(result["offset_s"], 2.0)
+        self.assertEqual(result["analysis_start_s"], 5.0)
+        self.assertEqual(result["analysis_end_s"], 7.0)
+        self.assertEqual(result["emg_peaks_s"], [1.0, 2.0, 3.0])
+        self.assertTrue(result["manual_climbing_window"])
+        self.assertTrue(result["peak_detection_used"])
+
+    def test_comparison_table_contains_manual_minus_automatic_difference(self):
+        automatic = pd.DataFrame([{
+            "direction": "vertical", "bws_percent": 25,
+            "side": "bilateral", "mean_envelope_raw": 10.0,
+        }])
+        manual = pd.DataFrame([{
+            "direction": "vertical", "bws_percent": 25,
+            "side": "bilateral", "mean_envelope_raw": 12.0,
+        }])
+
+        comparison = _comparison_table(
+            automatic, manual, ["direction", "bws_percent", "side"]
+        )
+
+        self.assertEqual(
+            comparison.iloc[0]["mean_envelope_raw_difference_manual_minus_automatic"],
+            2.0,
+        )
+
     def test_final_plot_notes_manual_condition_without_marking_sync_failed(self):
         t = np.linspace(0.0, 10.0, 101)
         data = {

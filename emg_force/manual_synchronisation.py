@@ -69,6 +69,17 @@ def _is_manual_climbing_window(result):
     )
 
 
+def _manual_window_title_note(result):
+    """Return the stage-plot note for a manual climbing-window result."""
+    if not _is_manual_climbing_window(result):
+        return ""
+    peak_used = str(result.get("peak_detection_used", "false")).strip().lower() \
+        in {"true", "1", "yes"}
+    if peak_used:
+        return " — manual climbing window after peak/valley detection"
+    return " — manual climbing window; no peak detection"
+
+
 def _biceps_channels(entry):
     """Prefer the configured biceps labels, then any channel containing biceps."""
     available = list(entry.get("rectified", {}))
@@ -652,8 +663,7 @@ def _make_stage_figure(data, condition, stage, crop_window=None,
                f"{'processed EMG' if stage == 'emg' else 'raw force/position'}"
                + (f" — force shifted {float(sync_result.get('offset_s', 0.0)):+.3f} s"
                   if sync_result and stage == "force" else "")
-               + (" — manual climbing window; no peak detection"
-                  if _is_manual_climbing_window(sync_result) else "")),
+               + _manual_window_title_note(sync_result)),
         template="plotly_white",
         height=max(420, 145 * len(titles)),
         margin=dict(t=70, r=30, b=55, l=70),

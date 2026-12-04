@@ -146,6 +146,23 @@ The figure uses bilateral mean normalized envelope amplitude. Filled markers
 show vertical climbing and open markers show horizontal climbing; black lines
 are P01 and grey lines are P02.
 
+### Optional manual climbing-window comparison
+
+To test whether the automatically calculated climbing windows affect the
+results, first complete the normal workflow so that the automatic
+`manual_sync_report_P##.csv` exists. Then run:
+
+```bash
+python -m emg_force.manual_window_review --participant 3
+```
+
+This optional branch keeps the automatic EMG peak/force-valley detections and
+their force offset fixed, but lets you select the climbing-window start and
+end manually in the EMG and synchronized force/position plots. It writes a
+separate `manual_climbing_window_review_P##.csv` plus automatic/manual outcome
+and comparison tables under `output/summaries/`; the automatic report is not
+overwritten.
+
 The raw-data viewer can be run with:
 
 ```text

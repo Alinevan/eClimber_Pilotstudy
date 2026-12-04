@@ -371,8 +371,11 @@ def synchronize_from_report(data, report_path):
                         "peak_offset_spread_s", "emg_peaks_s", "force_peaks_s",
                         "position_dips_s", "emg_channel", "force_channel",
                         "position_channel", "detection_mode", "sync_method",
-                        "manual_climbing_window", "peak_detection_used",
-                        "manual_window_note", "analysis_start_s",
+                        "manual_climbing_window", "manual_window_review",
+                        "peak_detection_used", "manual_window_note",
+                        "manual_emg_window_start_s", "manual_emg_window_end_s",
+                        "manual_force_window_start_aligned_s",
+                        "manual_force_window_end_aligned_s", "analysis_start_s",
                         "analysis_end_s", "analysis_window_method",
                         "analysis_position_baseline", "analysis_position_tolerance",
                         "analysis_return_detected"):
@@ -381,21 +384,26 @@ def synchronize_from_report(data, report_path):
 
             manual_window = str(saved_row.get("manual_climbing_window", "")).strip().lower() \
                 in {"true", "1", "yes"}
-            if str(saved_row.get("sync_method", "")).strip().lower() == "manual_climbing_window":
+            saved_method = str(saved_row.get("sync_method", "")).strip().lower()
+            if saved_method.startswith("manual_climbing_window"):
                 manual_window = True
             row["manual_climbing_window"] = manual_window
-            row["peak_detection_used"] = not manual_window
-            row["sync_method"] = (
-                "manual_climbing_window" if manual_window
-                else saved_row.get("sync_method", "peak_detection")
+            saved_peak_used = saved_row.get("peak_detection_used", np.nan)
+            row["peak_detection_used"] = (
+                not manual_window if pd.isna(saved_peak_used)
+                else str(saved_peak_used).strip().lower() in {"true", "1", "yes"}
             )
-            if pd.isna(row["sync_method"]):
+            row["sync_method"] = saved_row.get("sync_method", "peak_detection")
+            if pd.isna(row["sync_method"]) or not str(row["sync_method"]).strip():
                 row["sync_method"] = "peak_detection"
             if manual_window:
+                sync_method = str(row["sync_method"])
                 e["manual_climbing_window"] = True
                 f["manual_climbing_window"] = True
-                e["sync_method"] = "manual_climbing_window"
-                f["sync_method"] = "manual_climbing_window"
+                e["sync_method"] = sync_method
+                f["sync_method"] = sync_method
+                e["peak_detection_used"] = row["peak_detection_used"]
+                f["peak_detection_used"] = row["peak_detection_used"]
                 # Do not leave stale event markers on an entry if a report is
                 # reapplied after changing it from peak-based to manual sync.
                 e.pop("sync_peaks", None)

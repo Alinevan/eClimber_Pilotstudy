@@ -16,6 +16,17 @@ def _is_manual_climbing_window(entry):
     return str(entry.get("sync_method", "")).strip().lower() == "manual_climbing_window"
 
 
+def _manual_window_note(entry):
+    """Return the note describing how the manual window was selected."""
+    if not _is_manual_climbing_window(entry):
+        return None
+    peak_used = str(entry.get("peak_detection_used", "false")).strip().lower() \
+        in {"true", "1", "yes"}
+    if peak_used:
+        return "Climbing window selected manually after peak/valley detection"
+    return "Climbing window selected manually without peak detection"
+
+
 def color_for(bws: int) -> str:
     if bws in cfg.COLORS:
         return cfg.COLORS[bws]
@@ -409,12 +420,16 @@ def make_figure(direction, d, normalize=False, emg_unit=None,
     # Synchronisation is successful only when both the EMG and force-side
     # sync peaks were found for the same BWS condition.
     sync_failed = []
-    manual_windows = []
+    manual_without_peaks = []
+    manual_after_peaks = []
     manual_bws = set()
     for bws in sorted(set(emg) & set(force)):
-        if (_is_manual_climbing_window(emg[bws])
-                or _is_manual_climbing_window(force[bws])):
-            manual_windows.append(f"BWS {bws}%")
+        note = _manual_window_note(emg[bws]) or _manual_window_note(force[bws])
+        if note:
+            if "without peak detection" in note:
+                manual_without_peaks.append(f"BWS {bws}%")
+            else:
+                manual_after_peaks.append(f"BWS {bws}%")
             manual_bws.add(bws)
         emg_ok = emg[bws].get("sync_peaks") is not None
         force_ok = (force[bws].get("sync_peaks") is not None
@@ -425,10 +440,15 @@ def make_figure(direction, d, normalize=False, emg_unit=None,
     status_lines = []
     if missing:
         status_lines.append(f"Missing: {', '.join(missing)}")
-    if manual_windows:
+    if manual_without_peaks:
         status_lines.append(
             "Climbing window selected manually without peak detection for: "
-            + ", ".join(manual_windows)
+            + ", ".join(manual_without_peaks)
+        )
+    if manual_after_peaks:
+        status_lines.append(
+            "Climbing window selected manually after peak/valley detection for: "
+            + ", ".join(manual_after_peaks)
         )
     if sync_failed:
         status_lines.append(f"Synchronization failed for: {', '.join(sync_failed)}")
