@@ -12,6 +12,7 @@ from emg_force.manual_window_review import (
     _review_windows,
 )
 from emg_force.manual_synchronisation import (
+    _make_stage_figure,
     _manual_climbing_window_result,
     _saved_sync_result,
 )
@@ -20,6 +21,47 @@ from emg_force.synchronisation import synchronize_from_report
 
 
 class EmgSyncCheckpointTests(unittest.TestCase):
+    def test_synchronized_review_figures_show_all_detected_events(self):
+        t = np.linspace(0.0, 10.0, 101)
+        data = {
+            "vertical": {
+                "emg": {25: {
+                    "t": t,
+                    "rectified": {"R.Biceps Br.": np.sin(t)},
+                }},
+                "force": {25: {
+                    "t": t + 1.0,
+                    "forces": pd.DataFrame({
+                        "Position": np.cos(t), "Other": np.sin(t),
+                    }),
+                }},
+            }
+        }
+        synchronized_result = {
+            "emg_channel": "R.Biceps Br.",
+            "force_channel": "Position",
+            "position_channel": "Position",
+            "emg_peaks_s": [2.0, 3.0, 4.0],
+            "force_peaks_s": [1.0, 2.0, 3.0],
+            "offset_s": 1.0,
+            "analysis_start_s": 5.0,
+            "analysis_end_s": 8.0,
+            "manual_climbing_window": True,
+            "peak_detection_used": True,
+        }
+
+        emg_figure = _make_stage_figure(
+            data, "vertical|25", "emg", sync_result=synchronized_result,
+            already_synchronised=True, show_all_sync_events=True,
+        )
+        force_figure = _make_stage_figure(
+            data, "vertical|25", "force", sync_result=synchronized_result,
+            already_synchronised=True,
+        )
+
+        self.assertTrue(any(trace.name == "Detected EMG peaks (3)" for trace in emg_figure.data))
+        self.assertTrue(any(trace.name == "Detected position dips (3)" for trace in force_figure.data))
+
     def test_manual_review_defaults_vertical_endpoints_to_requested_signals(self):
         t = np.arange(0.0, 11.0, 1.0)
         data = {

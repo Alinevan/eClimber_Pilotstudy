@@ -511,7 +511,8 @@ def _detect_sync_result(data, condition, detection_mode, force_channel,
 
 def _make_stage_figure(data, condition, stage, crop_window=None,
                        detection_window=None, force_channel=None,
-                       sync_result=None):
+                       sync_result=None, already_synchronised=False,
+                       show_all_sync_events=False):
     """Create one independently zoomable EMG or force stage figure."""
     direction, bws = _parse_condition(condition)
     emg = data[direction]["emg"][bws]
@@ -525,7 +526,10 @@ def _make_stage_figure(data, condition, stage, crop_window=None,
         axis_title = "Rectified EMG"
     else:
         channels = list(force["forces"].columns)
-        offset = float(sync_result.get("offset_s", 0.0)) if sync_result else 0.0
+        offset = (
+            0.0 if already_synchronised
+            else float(sync_result.get("offset_s", 0.0)) if sync_result else 0.0
+        )
         t = np.asarray(force["t"], dtype=float) + offset
         titles = [f"Raw force: {channel}" for channel in channels]
         source = {channel: force["forces"][channel].to_numpy() for channel in channels}
@@ -548,7 +552,11 @@ def _make_stage_figure(data, condition, stage, crop_window=None,
     def shifted_window(window):
         if not window:
             return None
-        offset = float(sync_result.get("offset_s", 0.0)) if sync_result and stage == "force" else 0.0
+        offset = (
+            0.0 if already_synchronised
+            else float(sync_result.get("offset_s", 0.0))
+            if sync_result and stage == "force" else 0.0
+        )
         return [float(window[0]) + offset, float(window[1]) + offset]
 
     crop_display = shifted_window(crop_window)
@@ -568,6 +576,11 @@ def _make_stage_figure(data, condition, stage, crop_window=None,
     if sync_result:
         if stage == "emg":
             selected_channel = sync_result.get("emg_channel")
+            if selected_channel not in channels:
+                selected_channel = (
+                    cfg.SYNC_EMG_LABEL if cfg.SYNC_EMG_LABEL in channels
+                    else next((channel for channel in channels if "biceps" in channel.lower()), None)
+                )
             if selected_channel in channels:
                 selected_row = channels.index(selected_channel) + 1
                 peaks = np.asarray(sync_result.get("emg_peaks_s", []), dtype=float)
@@ -583,6 +596,9 @@ def _make_stage_figure(data, condition, stage, crop_window=None,
                     )
                     detection_input_t = raw_t[detection_mask]
                     detection_input_y = raw_y[detection_mask]
+                elif show_all_sync_events:
+                    detection_input_t = raw_t
+                    detection_input_y = raw_y
                 else:
                     # Do not create a full-recording detection signal when no
                     # manual detection window is available yet.
@@ -607,10 +623,17 @@ def _make_stage_figure(data, condition, stage, crop_window=None,
                     emg_marker_overlay = (selected_row, marker_t, marker_y)
         else:
             selected_channel = sync_result.get("position_channel") or force_channel
+            if selected_channel not in channels:
+                selected_channel = next(
+                    (channel for channel in channels if "position" in str(channel).lower()),
+                    channels[0] if channels else None,
+                )
             if selected_channel in channels:
                 selected_row = channels.index(selected_channel) + 1
-                offset = float(sync_result.get("offset_s", 0.0))
-                dips = np.asarray(sync_result.get("force_peaks_s", []), dtype=float) + offset
+                # Reported force event times are still in the raw force time
+                # base, while ``t`` is already synchronized in this mode.
+                event_offset = float(sync_result.get("offset_s", 0.0))
+                dips = np.asarray(sync_result.get("force_peaks_s", []), dtype=float) + event_offset
                 y = source[selected_channel]
                 valid = np.isfinite(dips) & (dips >= t[0]) & (dips <= t[-1])
                 fig.add_trace(
@@ -661,7 +684,9 @@ def _make_stage_figure(data, condition, stage, crop_window=None,
     fig.update_layout(
         title=(f"{_condition_label(condition)} — "
                f"{'processed EMG' if stage == 'emg' else 'raw force/position'}"
-               + (f" — force shifted {float(sync_result.get('offset_s', 0.0)):+.3f} s"
+               + (f" — force already synchronized using peak/valley alignment"
+                  if sync_result and stage == "force" and already_synchronised
+                  else f" — force shifted {float(sync_result.get('offset_s', 0.0)):+.3f} s"
                   if sync_result and stage == "force" else "")
                + _manual_window_title_note(sync_result)),
         template="plotly_white",

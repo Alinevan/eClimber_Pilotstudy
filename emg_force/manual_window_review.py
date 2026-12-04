@@ -62,9 +62,9 @@ def _clamp(window, bounds):
     return [min(selected_start, selected_end), max(selected_start, selected_end)]
 
 
-def _review_windows(data, condition, automatic, saved=None):
+def _review_windows(data, condition, automatic, saved=None, already_synchronised=False):
     crop = _condition_crop_bounds(data, condition)
-    offset = float(automatic.get("offset_s", 0.0))
+    offset = 0.0 if already_synchronised else float(automatic.get("offset_s", 0.0))
     direction, bws = _parse_condition(condition)
     last_peak = float(automatic["emg_peaks_s"][-1])
     emg_bounds = [max(crop["emg"][0], last_peak), crop["emg"][1]]
@@ -82,7 +82,7 @@ def _review_windows(data, condition, automatic, saved=None):
     )
     if direction == "vertical":
         force_entry = data[direction]["force"][bws]
-        force_bounds = [crop["force"][0] + offset, crop["force"][1] + offset]
+        force_bounds = [crop["force"][0], crop["force"][1]]
         position_channel = (
             automatic.get("position_channel")
             or automatic.get("force_channel")
@@ -160,6 +160,16 @@ def _synchronization_note(automatic, saved=False):
 
 
 def create_review_app(data, auto_report_path, review_report_path):
+    # Apply exactly the same synchronization transformation as the main
+    # workflow before constructing any review plots or selecting windows.
+    data = copy.deepcopy(data)
+    synchronized_report = synchronisation.synchronize_from_report(
+        data, auto_report_path
+    )
+    synchronized_status = synchronized_report["synchronised"].astype(str).str.lower()
+    if synchronized_report.empty or not synchronized_status.isin({"true", "1", "yes"}).all():
+        raise SystemExit("The automatic report could not be applied to all review conditions.")
+
     conditions = _condition_values(data)
     if not conditions:
         raise SystemExit("No cropped EMG/force conditions are available.")
@@ -173,7 +183,7 @@ def create_review_app(data, auto_report_path, review_report_path):
     first = conditions[0]
     first_saved = _saved_sync_result(review_report_path, first)
     first_emg, first_crop, first_emg_bounds = _review_windows(
-        data, first, automatic[first], first_saved
+        data, first, automatic[first], first_saved, already_synchronised=True
     )
     first_preview, _first_error = _manual_result(automatic[first], first_emg)
     first_preview = first_preview or automatic[first]
@@ -196,7 +206,8 @@ def create_review_app(data, auto_report_path, review_report_path):
             id="review-emg-graph",
             figure=_make_stage_figure(
                 data, first, "emg", crop_window=first_crop["emg"],
-                detection_window=first_emg, sync_result=first_preview,
+                sync_result=first_preview, already_synchronised=True,
+                show_all_sync_events=True,
             ),
             config={"displaylogo": False, "scrollZoom": True},
         ),
@@ -220,7 +231,7 @@ def create_review_app(data, auto_report_path, review_report_path):
                 data, first, "force", crop_window=first_crop["force"],
                 force_channel=automatic[first].get("position_channel")
                 or automatic[first].get("force_channel"),
-                sync_result=first_preview,
+                sync_result=first_preview, already_synchronised=True,
             ),
             config={"displaylogo": False, "scrollZoom": True},
         ),
@@ -248,7 +259,7 @@ def create_review_app(data, auto_report_path, review_report_path):
         condition = conditions[index]
         saved = _saved_sync_result(review_report_path, condition)
         emg, crop, emg_bounds = _review_windows(
-            data, condition, automatic[condition], saved
+            data, condition, automatic[condition], saved, already_synchronised=True
         )
         note = _synchronization_note(automatic[condition], saved=saved)
         return (
@@ -276,10 +287,11 @@ def create_review_app(data, auto_report_path, review_report_path):
                 preview = candidate
         return (
             _make_stage_figure(data, condition, "emg", crop_window=crop["emg"],
-                               detection_window=emg_window, sync_result=preview),
+                               sync_result=preview, already_synchronised=True,
+                               show_all_sync_events=True),
             _make_stage_figure(data, condition, "force", crop_window=crop["force"],
                                force_channel=auto.get("position_channel") or auto.get("force_channel"),
-                               sync_result=preview),
+                               sync_result=preview, already_synchronised=True),
         )
 
     @app.callback(
