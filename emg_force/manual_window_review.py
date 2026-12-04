@@ -68,8 +68,10 @@ def _review_windows(data, condition, automatic, saved=None):
     direction, bws = _parse_condition(condition)
     last_peak = float(automatic["emg_peaks_s"][-1])
     emg_bounds = [max(crop["emg"][0], last_peak), crop["emg"][1]]
-    analysis_start = last_peak + float(cfg.CALCULATION_START_DELAY_S)
-    analysis_start = min(max(analysis_start, emg_bounds[0]), emg_bounds[1])
+    # Manual-review default: anchor the shared window directly on the final
+    # synchronized EMG peak / force-position dip. The automatic workflow keeps
+    # its own one-second calculation delay unchanged.
+    analysis_start = min(max(last_peak, emg_bounds[0]), emg_bounds[1])
 
     # The EMG slider is the single source of truth for the manual climbing
     # window. Its start is transferred as the same delay after the aligned
@@ -138,6 +140,23 @@ def _manual_result(automatic, emg_window):
         "synchronised": True,
     })
     return result, None
+
+
+def _synchronization_note(automatic, saved=False):
+    """Describe the fixed peak-based alignment shown in the review plots."""
+    emg_peak = float(automatic["emg_peaks_s"][-1])
+    force_dip = float(automatic["force_peaks_s"][-1])
+    offset = float(automatic.get("offset_s", 0.0))
+    aligned_force_dip = force_dip + offset
+    prefix = "Saved manual window loaded. " if saved else ""
+    return (
+        prefix
+        + "Automatic synchronization is fixed: the last EMG peak "
+        f"({emg_peak:.3f} s) is aligned with the last force/position dip "
+        f"({aligned_force_dip:.3f} s after shifting force by {offset:+.3f} s). "
+        "The green crosses show the detected synchronization events; the green "
+        "shading shows the shared manual climbing window."
+    )
 
 
 def create_review_app(data, auto_report_path, review_report_path):
@@ -231,10 +250,7 @@ def create_review_app(data, auto_report_path, review_report_path):
         emg, crop, emg_bounds = _review_windows(
             data, condition, automatic[condition], saved
         )
-        note = (
-            "Saved manual window loaded; adjust it and save again." if saved else
-            "Automatic peaks/valleys and force offset are fixed for this comparison."
-        )
+        note = _synchronization_note(automatic[condition], saved=saved)
         return (
             _condition_label(condition),
             f"Condition {index + 1} of {len(conditions)} — save each manual window",

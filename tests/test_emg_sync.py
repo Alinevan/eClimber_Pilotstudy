@@ -44,7 +44,7 @@ class EmgSyncCheckpointTests(unittest.TestCase):
             data, "vertical|25", automatic
         )
 
-        self.assertEqual(emg, [4.0, 8.0])
+        self.assertEqual(emg, [3.0, 8.0])
 
     def test_manual_review_defaults_horizontal_end_to_20_seconds_after_start(self):
         t = np.arange(0.0, 31.0, 1.0)
@@ -70,7 +70,7 @@ class EmgSyncCheckpointTests(unittest.TestCase):
             data, "horizontal|25", automatic
         )
 
-        self.assertEqual(emg, [4.0, 24.0])
+        self.assertEqual(emg, [3.0, 23.0])
 
     def test_manual_review_keeps_peak_alignment_and_changes_window(self):
         automatic = {

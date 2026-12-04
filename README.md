@@ -163,7 +163,7 @@ transferred to the force/position signal. It writes a
 separate `manual_climbing_window_review_P##.csv` plus automatic/manual outcome
 and comparison tables under `output_manual_window_comparison/summaries/`; the
 automatic report and crops are read from `output/` and are not overwritten.
-The default manual start is one second after the synchronized final peak. For
+The default manual start is exactly the synchronized final peak/dip. For
 vertical trials, the default end is the post-start maximum of the position
 signal; for horizontal trials, the default duration is 20 seconds. The single
 range selector remains editable.
