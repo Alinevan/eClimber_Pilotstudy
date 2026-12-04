@@ -2,8 +2,9 @@
 """Optional comparison branch for manually selected climbing windows.
 
 The automatic peak/valley detections and their force offset are kept fixed.
-Only the EMG and synchronized force/position climbing windows are selected
-manually. The automatic report is never overwritten.
+The EMG climbing window is selected manually; its start delay and duration are
+transferred to the synchronized force/position signal. The automatic report is
+never overwritten.
 
 Run after the normal workflow has produced a complete automatic report:
 
@@ -64,19 +65,22 @@ def _clamp(window, bounds):
 def _review_windows(data, condition, automatic, saved=None):
     crop = _condition_crop_bounds(data, condition)
     offset = float(automatic.get("offset_s", 0.0))
-    force_bounds = [crop["force"][0] + offset, crop["force"][1] + offset]
     direction, bws = _parse_condition(condition)
-    analysis_start = float(automatic["analysis_start_s"])
-    automatic_end = float(automatic["analysis_end_s"])
+    last_peak = float(automatic["emg_peaks_s"][-1])
+    emg_bounds = [max(crop["emg"][0], last_peak), crop["emg"][1]]
+    analysis_start = last_peak + float(cfg.CALCULATION_START_DELAY_S)
+    analysis_start = min(max(analysis_start, emg_bounds[0]), emg_bounds[1])
 
-    # The defaults are intentionally generous starting points for manual
-    # review. The slider handles remain editable in every condition.
-    emg_default_end = (
-        crop["emg"][1] if direction == "vertical" else automatic_end
+    # The EMG slider is the single source of truth for the manual climbing
+    # window. Its start is transferred as the same delay after the aligned
+    # last peak to the force signal; its end is transferred unchanged too.
+    emg_default_end = min(
+        analysis_start + float(cfg.MANUAL_REVIEW_HORIZONTAL_WINDOW_S),
+        emg_bounds[1],
     )
-    force_default_end = force_bounds[1]
     if direction == "vertical":
         force_entry = data[direction]["force"][bws]
+        force_bounds = [crop["force"][0] + offset, crop["force"][1] + offset]
         position_channel = (
             automatic.get("position_channel")
             or automatic.get("force_channel")
@@ -93,31 +97,29 @@ def _review_windows(data, condition, automatic, saved=None):
                 valid_indices = np.flatnonzero(valid)
                 candidate_end = float(aligned_t[valid_indices[np.argmax(position[valid])]])
                 if candidate_end > analysis_start:
-                    force_default_end = min(max(candidate_end, force_bounds[0]), force_bounds[1])
+                    emg_default_end = min(max(candidate_end, emg_bounds[0]), emg_bounds[1])
 
     default_emg = [analysis_start, emg_default_end]
-    default_force = [analysis_start, force_default_end]
     if saved:
         emg = [
             float(saved.get("manual_emg_window_start_s", default_emg[0])),
             float(saved.get("manual_emg_window_end_s", default_emg[1])),
         ]
-        force = [
-            float(saved.get("manual_force_window_start_aligned_s", default_force[0])),
-            float(saved.get("manual_force_window_end_aligned_s", default_force[1])),
-        ]
     else:
-        emg, force = default_emg, default_force
-    return _clamp(emg, crop["emg"]), _clamp(force, force_bounds), crop, force_bounds
+        emg = default_emg
+    return _clamp(emg, emg_bounds), crop, emg_bounds
 
 
-def _manual_result(automatic, emg_window, force_window_aligned):
+def _manual_result(automatic, emg_window):
     emg_start, emg_end = sorted(map(float, emg_window))
-    force_start, force_end = sorted(map(float, force_window_aligned))
-    analysis_start = max(emg_start, force_start)
-    analysis_end = min(emg_end, force_end)
-    if analysis_end <= analysis_start:
-        return None, "The selected EMG and synchronized-force windows do not overlap."
+    last_peak = float(automatic["emg_peaks_s"][-1])
+    if emg_start < last_peak:
+        return None, (
+            f"The climbing-window start must be at or after the synchronized last "
+            f"EMG peak at {last_peak:.3f} s."
+        )
+    if emg_end <= emg_start:
+        return None, "The selected EMG climbing window must have a positive duration."
     result = dict(automatic)
     result.update({
         "sync_method": "manual_climbing_window_review",
@@ -127,10 +129,11 @@ def _manual_result(automatic, emg_window, force_window_aligned):
         "manual_window_note": "Climbing window was selected manually after peak/valley detection.",
         "manual_emg_window_start_s": emg_start,
         "manual_emg_window_end_s": emg_end,
-        "manual_force_window_start_aligned_s": force_start,
-        "manual_force_window_end_aligned_s": force_end,
-        "analysis_start_s": analysis_start,
-        "analysis_end_s": analysis_end,
+        "manual_force_window_start_aligned_s": emg_start,
+        "manual_force_window_end_aligned_s": emg_end,
+        "manual_start_delay_after_last_peak_s": emg_start - last_peak,
+        "analysis_start_s": emg_start,
+        "analysis_end_s": emg_end,
         "analysis_window_method": "manual climbing window selected after automatic peak/valley synchronization",
         "synchronised": True,
     })
@@ -150,10 +153,11 @@ def create_review_app(data, auto_report_path, review_report_path):
 
     first = conditions[0]
     first_saved = _saved_sync_result(review_report_path, first)
-    first_emg, first_force, first_crop, first_force_bounds = _review_windows(
+    first_emg, first_crop, first_emg_bounds = _review_windows(
         data, first, automatic[first], first_saved
     )
-    first_offset = float(automatic[first].get("offset_s", 0.0))
+    first_preview, _first_error = _manual_result(automatic[first], first_emg)
+    first_preview = first_preview or automatic[first]
 
     app = Dash(__name__)
     app.title = "Manual climbing-window comparison"
@@ -161,46 +165,45 @@ def create_review_app(data, auto_report_path, review_report_path):
         html.H2("Optional branch — manually select climbing windows"),
         html.P(
             "Automatic peaks, valleys, and force alignment remain fixed. Select "
-            "only the climbing-window start and end in the EMG and synchronized "
-            "force/position plots. The automatic report is not overwritten."
+            "one climbing-window start and end in the EMG plot; the same window "
+            "is transferred to the synchronized force/position plot. The "
+            "automatic report is not overwritten."
         ),
         html.Div(id="review-progress", style={"fontWeight": "bold", "marginBottom": "4px"}),
         html.H3(id="review-condition"),
         html.Div(id="review-note", style={"marginBottom": "12px"}),
-        html.H4("Manual EMG climbing window"),
+        html.H4("Manual climbing window — select it in the EMG"),
         dcc.Graph(
             id="review-emg-graph",
             figure=_make_stage_figure(
                 data, first, "emg", crop_window=first_crop["emg"],
-                detection_window=first_emg, sync_result=automatic[first],
+                detection_window=first_emg, sync_result=first_preview,
             ),
             config={"displaylogo": False, "scrollZoom": True},
         ),
-        html.Label("EMG climbing-window start and end"),
+        html.Label("Climbing-window start and end — applied to all synchronized signals"),
         dcc.RangeSlider(
-            id="review-emg-window", min=first_crop["emg"][0],
-            max=max(first_crop["emg"][1], first_crop["emg"][0] + 1.0),
+            id="review-climbing-window", min=first_emg_bounds[0],
+            max=max(first_emg_bounds[1], first_emg_bounds[0] + 1.0),
             value=first_emg, allowCross=False,
             tooltip={"placement": "bottom", "always_visible": True},
         ),
-        html.H4("Manual force/position climbing window"),
+        html.P(
+            "The synchronized force/position window follows this EMG selection "
+            "exactly: the delay after the last detected peak and the selected "
+            "window length are transferred to force.",
+            style={"marginTop": "12px", "color": "#444"},
+        ),
+        html.H4("Synchronized force/position climbing window"),
         dcc.Graph(
             id="review-force-graph",
             figure=_make_stage_figure(
                 data, first, "force", crop_window=first_crop["force"],
-                detection_window=[first_force[0] - first_offset, first_force[1] - first_offset],
                 force_channel=automatic[first].get("position_channel")
                 or automatic[first].get("force_channel"),
-                sync_result=automatic[first],
+                sync_result=first_preview,
             ),
             config={"displaylogo": False, "scrollZoom": True},
-        ),
-        html.Label("Synchronized force/position climbing-window start and end"),
-        dcc.RangeSlider(
-            id="review-force-window", min=first_force_bounds[0],
-            max=max(first_force_bounds[1], first_force_bounds[0] + 1.0),
-            value=first_force, allowCross=False,
-            tooltip={"placement": "bottom", "always_visible": True},
         ),
         html.Div([
             html.Button("Previous condition", id="review-previous", n_clicks=0),
@@ -216,17 +219,16 @@ def create_review_app(data, auto_report_path, review_report_path):
 
     @app.callback(
         Output("review-condition", "children"), Output("review-progress", "children"),
-        Output("review-note", "children"), Output("review-emg-window", "min"),
-        Output("review-emg-window", "max"), Output("review-emg-window", "value"),
-        Output("review-force-window", "min"), Output("review-force-window", "max"),
-        Output("review-force-window", "value"), Output("review-save-next", "children"),
+        Output("review-note", "children"), Output("review-climbing-window", "min"),
+        Output("review-climbing-window", "max"), Output("review-climbing-window", "value"),
+        Output("review-save-next", "children"),
         Output("review-previous", "disabled"), Input("review-index", "data"),
     )
     def render_review(index):
         index = min(max(int(index or 0), 0), len(conditions) - 1)
         condition = conditions[index]
         saved = _saved_sync_result(review_report_path, condition)
-        emg, force, crop, force_bounds = _review_windows(
+        emg, crop, emg_bounds = _review_windows(
             data, condition, automatic[condition], saved
         )
         note = (
@@ -237,8 +239,7 @@ def create_review_app(data, auto_report_path, review_report_path):
             _condition_label(condition),
             f"Condition {index + 1} of {len(conditions)} — save each manual window",
             note,
-            crop["emg"][0], max(crop["emg"][1], crop["emg"][0] + 1.0), emg,
-            force_bounds[0], max(force_bounds[1], force_bounds[0] + 1.0), force,
+            emg_bounds[0], max(emg_bounds[1], emg_bounds[0] + 1.0), emg,
             "Save manual climbing window and finish" if index == len(conditions) - 1
             else "Save manual climbing window and go to next",
             index == 0,
@@ -246,25 +247,21 @@ def create_review_app(data, auto_report_path, review_report_path):
 
     @app.callback(
         Output("review-emg-graph", "figure"), Output("review-force-graph", "figure"),
-        Input("review-index", "data"), Input("review-emg-window", "value"),
-        Input("review-force-window", "value"),
+        Input("review-index", "data"), Input("review-climbing-window", "value"),
     )
-    def redraw_review(index, emg_window, force_window):
+    def redraw_review(index, emg_window):
         condition = conditions[min(max(int(index or 0), 0), len(conditions) - 1)]
         auto = automatic[condition]
         crop = _condition_crop_bounds(data, condition)
-        offset = float(auto.get("offset_s", 0.0))
-        raw_force_window = [force_window[0] - offset, force_window[1] - offset]
         preview = auto
-        if emg_window and force_window:
-            candidate, error = _manual_result(auto, emg_window, force_window)
+        if emg_window:
+            candidate, error = _manual_result(auto, emg_window)
             if error is None:
                 preview = candidate
         return (
             _make_stage_figure(data, condition, "emg", crop_window=crop["emg"],
                                detection_window=emg_window, sync_result=preview),
             _make_stage_figure(data, condition, "force", crop_window=crop["force"],
-                               detection_window=raw_force_window,
                                force_channel=auto.get("position_channel") or auto.get("force_channel"),
                                sync_result=preview),
         )
@@ -272,21 +269,23 @@ def create_review_app(data, auto_report_path, review_report_path):
     @app.callback(
         Output("review-index", "data"), Output("review-status", "children"),
         Input("review-save-next", "n_clicks"), Input("review-previous", "n_clicks"),
-        State("review-index", "data"), State("review-emg-window", "value"),
-        State("review-force-window", "value"), prevent_initial_call=True,
+        State("review-index", "data"), State("review-climbing-window", "value"),
+        prevent_initial_call=True,
     )
-    def navigate(_save_clicks, _previous_clicks, index, emg_window, force_window):
+    def navigate(_save_clicks, _previous_clicks, index, emg_window):
         index = min(max(int(index or 0), 0), len(conditions) - 1)
         if ctx.triggered_id == "review-previous":
             return max(0, index - 1), "Moved back. The saved manual window will be loaded."
         condition = conditions[index]
-        result, error = _manual_result(automatic[condition], emg_window, force_window)
+        result, error = _manual_result(automatic[condition], emg_window)
         if error:
             return index, error
         _save_report(review_report_path, result)
         status = (
             f"Saved {_condition_label(condition)}.\n"
             f"Automatic force offset retained: {result['offset_s']:+.3f} s\n"
+            f"Delay after synchronized last peak: "
+            f"{result['manual_start_delay_after_last_peak_s']:.3f} s\n"
             f"Manual climbing window: {result['analysis_start_s']:.3f}–"
             f"{result['analysis_end_s']:.3f} s"
         )

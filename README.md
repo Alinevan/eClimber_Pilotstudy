@@ -158,10 +158,15 @@ python -m emg_force.manual_window_review --participant 3
 
 This optional branch keeps the automatic EMG peak/force-valley detections and
 their force offset fixed, but lets you select the climbing-window start and
-end manually in the EMG and synchronized force/position plots. It writes a
+end manually in the EMG plot; the same synchronized start and duration are
+transferred to the force/position signal. It writes a
 separate `manual_climbing_window_review_P##.csv` plus automatic/manual outcome
 and comparison tables under `output_manual_window_comparison/summaries/`; the
 automatic report and crops are read from `output/` and are not overwritten.
+The default manual start is one second after the synchronized final peak. For
+vertical trials, the default end is the post-start maximum of the position
+signal; for horizontal trials, the default duration is 20 seconds. The single
+range selector remains editable.
 
 The raw-data viewer can be run with:
 

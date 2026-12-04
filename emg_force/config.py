@@ -63,6 +63,7 @@ SYNC_EMG_MIN_PEAK_DISTANCE_S = 0.35     # legacy adaptive EMG detector; currentl
 SYNC_FORCE_LP_HZ = 20.0                 # low-pass used only for force peak detection
 SYNC_FORCE_INVERT = False               # used only if manual signal-peak mode is selected
 CALCULATION_START_DELAY_S = 1.0         # start analysis after the final sync event
+MANUAL_REVIEW_HORIZONTAL_WINDOW_S = 20.0  # default manual comparison duration
 CROP_TO_EMG = True                      # crop force to the EMG recording duration
 
 # Interactive synchronization marker colors; these are deliberately distinct

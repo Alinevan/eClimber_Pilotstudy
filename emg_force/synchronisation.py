@@ -375,7 +375,8 @@ def synchronize_from_report(data, report_path):
                         "peak_detection_used", "manual_window_note",
                         "manual_emg_window_start_s", "manual_emg_window_end_s",
                         "manual_force_window_start_aligned_s",
-                        "manual_force_window_end_aligned_s", "analysis_start_s",
+                        "manual_force_window_end_aligned_s",
+                        "manual_start_delay_after_last_peak_s", "analysis_start_s",
                         "analysis_end_s", "analysis_window_method",
                         "analysis_position_baseline", "analysis_position_tolerance",
                         "analysis_return_detected"):

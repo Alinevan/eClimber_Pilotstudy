@@ -35,19 +35,19 @@ class EmgSyncCheckpointTests(unittest.TestCase):
             "offset_s": 1.0,
             "analysis_start_s": 4.0,
             "analysis_end_s": 7.0,
+            "emg_peaks_s": [1.0, 2.0, 3.0],
             "force_channel": "Position",
             "position_channel": "Position",
         }
 
-        emg, force, _crop, _bounds = _review_windows(
+        emg, _crop, _bounds = _review_windows(
             data, "vertical|25", automatic
         )
 
-        self.assertEqual(emg, [4.0, 10.0])
-        self.assertEqual(force, [4.0, 8.0])
+        self.assertEqual(emg, [4.0, 8.0])
 
-    def test_manual_review_defaults_horizontal_force_end_to_signal_end(self):
-        t = np.arange(0.0, 11.0, 1.0)
+    def test_manual_review_defaults_horizontal_end_to_20_seconds_after_start(self):
+        t = np.arange(0.0, 31.0, 1.0)
         data = {
             "horizontal": {
                 "emg": {25: {"t": t}},
@@ -61,15 +61,16 @@ class EmgSyncCheckpointTests(unittest.TestCase):
             "offset_s": 1.0,
             "analysis_start_s": 4.0,
             "analysis_end_s": 7.0,
+            "emg_peaks_s": [1.0, 2.0, 3.0],
             "force_channel": "Position",
             "position_channel": "Position",
         }
 
-        _emg, force, _crop, _bounds = _review_windows(
+        emg, _crop, _bounds = _review_windows(
             data, "horizontal|25", automatic
         )
 
-        self.assertEqual(force, [4.0, 11.0])
+        self.assertEqual(emg, [4.0, 24.0])
 
     def test_manual_review_keeps_peak_alignment_and_changes_window(self):
         automatic = {
@@ -81,12 +82,15 @@ class EmgSyncCheckpointTests(unittest.TestCase):
             "synchronised": True,
         }
 
-        result, error = _manual_result(automatic, [4.0, 9.0], [5.0, 7.0])
+        result, error = _manual_result(automatic, [5.0, 7.0])
 
         self.assertIsNone(error)
         self.assertEqual(result["offset_s"], 2.0)
         self.assertEqual(result["analysis_start_s"], 5.0)
         self.assertEqual(result["analysis_end_s"], 7.0)
+        self.assertEqual(result["manual_force_window_start_aligned_s"], 5.0)
+        self.assertEqual(result["manual_force_window_end_aligned_s"], 7.0)
+        self.assertEqual(result["manual_start_delay_after_last_peak_s"], 2.0)
         self.assertEqual(result["emg_peaks_s"], [1.0, 2.0, 3.0])
         self.assertTrue(result["manual_climbing_window"])
         self.assertTrue(result["peak_detection_used"])
