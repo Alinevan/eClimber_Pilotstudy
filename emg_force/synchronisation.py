@@ -1,9 +1,10 @@
 """Manual-report-based EMG/force synchronisation.
 
-The active workflow detects peaks and position dips only inside windows chosen
-in :mod:`manual_synchronisation`, saves those choices, and applies them with
-``synchronize_from_report``. The former fixed-window automatic synchronizer
-is intentionally not part of this module anymore.
+The active workflow either detects peaks and position dips inside windows
+chosen in :mod:`manual_synchronisation`, or applies a start-to-start shift for
+manually selected climbing windows. Both paths are applied with
+``synchronize_from_report``. The former fixed-window automatic synchronizer is
+intentionally not part of this module anymore.
 """
 import json
 import numpy as np
@@ -243,6 +244,18 @@ def suggest_analysis_window(direction, t, position, position_dips_s, offset_s=0.
     }
 
 
+def _report_row_is_synchronised(row):
+    """Return whether a saved report row contains a usable synchronization."""
+    if "synchronised" in row.index and not pd.isna(row["synchronised"]):
+        status = str(row["synchronised"]).strip().lower()
+        if status not in {"true", "1", "yes"}:
+            return False
+    try:
+        return np.isfinite(float(row["offset_s"]))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def synchronize_from_report(data, report_path):
     """Apply offsets selected in ``manual_synchronisation.py``.
 
@@ -263,7 +276,7 @@ def synchronize_from_report(data, report_path):
             e = d["emg"].get(bws)
             row = {"direction": direction, "bws_percent": bws, "force_file": f["file"],
                    "emg_file": e["file"] if e else "", "synchronised": False,
-                   "sync_method": "manual_report"}
+                   "sync_status": "not_synchronised", "sync_method": "manual_report"}
             match = saved[(saved["direction"].astype(str) == str(direction)) &
                           (pd.to_numeric(saved["bws_percent"], errors="coerce") == bws)]
             if e is None:
@@ -271,11 +284,27 @@ def synchronize_from_report(data, report_path):
                 rows.append(row)
                 continue
             if match.empty:
-                row["reason"] = "manual offset missing"
+                row["reason"] = "Data available but not yet synchronized"
                 rows.append(row)
                 continue
 
             saved_row = match.iloc[-1]
+            if not _report_row_is_synchronised(saved_row):
+                row["reason"] = saved_row.get(
+                    "reason", "Data available but not yet synchronized"
+                )
+                if pd.isna(row["reason"]) or not str(row["reason"]).strip():
+                    row["reason"] = "Data available but not yet synchronized"
+                for key in (
+                    "emg_channel", "force_channel", "force_window_start_s",
+                    "force_window_end_s", "emg_window_start_s", "emg_window_end_s",
+                    "emg_crop_start_s", "emg_crop_end_s", "force_crop_start_s",
+                    "force_crop_end_s",
+                ):
+                    if key in saved_row and not pd.isna(saved_row[key]):
+                        row[key] = saved_row[key]
+                rows.append(row)
+                continue
 
             def saved_float(name, default=None):
                 if name not in saved_row or pd.isna(saved_row[name]):
@@ -321,7 +350,7 @@ def synchronize_from_report(data, report_path):
             if force_start is not None and force_end is not None:
                 f["crop_start_s"] = force_start + offset
                 f["crop_end_s"] = force_end + offset
-            row.update(synchronised=True, offset_s=offset)
+            row.update(synchronised=True, sync_status="synchronised", offset_s=offset)
 
             def saved_list(name):
                 if name not in saved_row or pd.isna(saved_row[name]):
@@ -334,14 +363,44 @@ def synchronize_from_report(data, report_path):
                         return None
                 return np.asarray(value, dtype=float)
 
-            for key in ("peak_offset_spread_s", "emg_peaks_s", "force_peaks_s",
+            for key in ("force_window_start_s", "force_window_end_s",
+                        "aligned_force_window_start_s", "aligned_force_window_end_s",
+                        "emg_window_start_s", "emg_window_end_s",
+                        "emg_crop_start_s", "emg_crop_end_s",
+                        "force_crop_start_s", "force_crop_end_s",
+                        "peak_offset_spread_s", "emg_peaks_s", "force_peaks_s",
                         "position_dips_s", "emg_channel", "force_channel",
-                        "position_channel", "detection_mode", "analysis_start_s",
+                        "position_channel", "detection_mode", "sync_method",
+                        "manual_climbing_window", "peak_detection_used",
+                        "manual_window_note", "analysis_start_s",
                         "analysis_end_s", "analysis_window_method",
                         "analysis_position_baseline", "analysis_position_tolerance",
                         "analysis_return_detected"):
                 if key in match and not pd.isna(saved_row[key]):
                     row[key] = saved_row[key]
+
+            manual_window = str(saved_row.get("manual_climbing_window", "")).strip().lower() \
+                in {"true", "1", "yes"}
+            if str(saved_row.get("sync_method", "")).strip().lower() == "manual_climbing_window":
+                manual_window = True
+            row["manual_climbing_window"] = manual_window
+            row["peak_detection_used"] = not manual_window
+            row["sync_method"] = (
+                "manual_climbing_window" if manual_window
+                else saved_row.get("sync_method", "peak_detection")
+            )
+            if pd.isna(row["sync_method"]):
+                row["sync_method"] = "peak_detection"
+            if manual_window:
+                e["manual_climbing_window"] = True
+                f["manual_climbing_window"] = True
+                e["sync_method"] = "manual_climbing_window"
+                f["sync_method"] = "manual_climbing_window"
+                # Do not leave stale event markers on an entry if a report is
+                # reapplied after changing it from peak-based to manual sync.
+                e.pop("sync_peaks", None)
+                f.pop("sync_peaks", None)
+                f.pop("position_sync_peaks", None)
 
             emg_peaks = saved_list("emg_peaks_s")
             force_peaks = saved_list("force_peaks_s")

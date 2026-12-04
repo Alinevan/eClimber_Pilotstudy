@@ -3,12 +3,33 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from usability.docx_reader import Paragraph
+from usability.docx_reader import Field, Paragraph
 from usability.export import overview_dataframe, readout_text, write_outputs
-from usability.extraction import _extract_text_and_remarks
+from usability.extraction import _extract_direct_checkbox, _extract_text_and_remarks
 
 
 class QuestionnaireExportTests(unittest.TestCase):
+    def test_direct_checkbox_uses_question_prompt_not_answer_labels(self):
+        paragraphs = [
+            Paragraph("A6. Which support levels did not hinder climbing?"),
+            Paragraph(
+                "25% 50% 75% None",
+                fields=[
+                    Field("A6_1", "checkbox", checked=False),
+                    Field("A6_2", "checkbox", checked=True),
+                    Field("A6_3", "checkbox", checked=False),
+                    Field("A6_4", "checkbox", checked=False),
+                ],
+            ),
+        ]
+        records, warnings, _ = _extract_direct_checkbox(
+            paragraphs, "P01", "questionnaire_P01.docx", "A6",
+            ("25%", "50%", "75%", "None"), "A", 0,
+        )
+        self.assertEqual(warnings, [])
+        self.assertEqual(records[0]["question"], "Which support levels did not hinder climbing?")
+        self.assertEqual(records[0]["answer"], "50%")
+
     def test_remarks_are_assigned_to_the_current_section(self):
         paragraphs = [
             Paragraph("Laterales Klettern"),

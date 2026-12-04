@@ -39,7 +39,8 @@ The EMG/force code:
 
 1. Loads surface EMG data (`.c3d`) and eClimber force data (`.csv`);
 2. pre-processes the EMG (filtering, rectification, smoothing);
-3. aligns EMG and force data using synchronization peaks;
+3. aligns EMG and force data using synchronization peaks or manually selected
+   climbing-window starts;
 4. plots EMG and force for each condition; and
 5. calculates summary outcomes.
 
@@ -66,8 +67,13 @@ condition. Conditions for which one raw file is absent are reported in the
 availability table but are not included in the workflow count. After Stage 1 is
 complete, Stage 2 loads only those saved crop files and walks through the same
 available conditions for EMG peak-window and force-position dip-window
-selection. Each synchronization is saved with “Save synchronization and go to
-next”.
+selection. Each condition can either use “Save windows, detect peaks/dips, and
+show alignment” for the existing peak-based synchronization, or use “Use selected climbing
+windows — no peak detection” when the synchronization pulses are missing. The
+manual option aligns the start of the selected force climbing window with the
+start of the selected EMG climbing window and uses the overlap of the two
+selected windows as the common climbing window. Each synchronization is saved with “Save
+synchronization and go to next”.
 
 After synchronization, the green shaded calculation window is shown in both
 the EMG and force/position plots. It starts one second after the final
@@ -76,6 +82,19 @@ global position maximum; for horizontal trials it ends at a sustained return
 toward the baseline around the final valley. For horizontal trials, click the
 desired endpoint on the position plot, or use the horizontal endpoint slider,
 to replace only the automatically detected end while keeping the start fixed.
+
+If a condition does not contain enough synchronization peaks or position
+events, the synchronization interface enables `Skip — peaks not detected;
+return later`. This saves the selected windows and a checkpoint stating that
+the data are available but not yet synchronized, then advances to the next
+condition. Successful synchronizations remain saved. Rerunning the main
+workflow reuses all saved crops and synchronization results and opens the
+unfinished conditions again; the final `sync_report_P##.csv` marks skipped
+conditions as `synchronised=False` with the reason “Data available but not yet
+synchronized”.
+
+Final plots add a note for every condition that used manual climbing-window
+synchronization: “Climbing window selected manually without peak detection”.
 
 The intermediate files are kept separately: cropped signals are stored in
 `output/summaries/manual_crops/P##/`, selected detection windows in

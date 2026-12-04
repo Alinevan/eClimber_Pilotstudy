@@ -60,6 +60,13 @@ def _manual_report_is_reusable(path, data=None):
         return False
     if not required.issubset(report.columns) or report.empty:
         return False
+    if "synchronised" in report.columns:
+        status = report["synchronised"].astype(str).str.strip().str.lower()
+        report = report[status.isin({"true", "1", "yes"})]
+    else:
+        report = report[pd.to_numeric(report["offset_s"], errors="coerce").notna()]
+    if report.empty:
+        return False
     if not report["analysis_start_s"].notna().all() or not report["analysis_end_s"].notna().all():
         return False
     if data is None:
@@ -74,6 +81,20 @@ def _manual_report_is_reusable(path, data=None):
     return expected.issubset(reported)
 
 
+def _manual_report_has_checkpoint(path):
+    """Return whether a report contains at least one saved sync checkpoint."""
+    if not path.exists():
+        return False
+    try:
+        report = pd.read_csv(path)
+    except (OSError, pd.errors.ParserError):
+        return False
+    return (
+        not report.empty
+        and {"direction", "bws_percent", "offset_s"}.issubset(report.columns)
+    )
+
+
 def _ask_reuse_report(path):
     answer = input(
         f"Existing manual crop/synchronisation windows found at {path}. "
@@ -86,13 +107,16 @@ def _run_manual_setup(data, participant, summaries, host, port):
     """Run the sequential crop stage and then the sequential sync stage."""
     from .manual_synchronisation import all_crops_saved, create_crop_app, create_sync_app
 
-    print("\nStage 1 of 2: opening the condition-by-condition crop interface.")
-    print("Save every available EMG/force condition, then stop the server with Ctrl+C to open Stage 2.")
-    app = create_crop_app(data, participant, summaries)
-    try:
-        app.run(host=host, port=port, debug=False)
-    except KeyboardInterrupt:
-        print("\nStage 1 closed.")
+    if all_crops_saved(data, summaries, participant):
+        print("\nAll condition crops are already saved; reusing them and opening Stage 2.")
+    else:
+        print("\nStage 1 of 2: opening the condition-by-condition crop interface.")
+        print("Save every available EMG/force condition, then stop the server with Ctrl+C to open Stage 2.")
+        app = create_crop_app(data, participant, summaries)
+        try:
+            app.run(host=host, port=port, debug=False)
+        except KeyboardInterrupt:
+            print("\nStage 1 closed.")
 
     if not all_crops_saved(data, summaries, participant):
         raise SystemExit(
@@ -211,10 +235,13 @@ def main():
         reuse_report = _ask_reuse_report(report_path)
     else:
         if report_path.exists():
-            print(
-                "  An older manual synchronization report exists, but it is incomplete "
-                "for the available paired conditions; the workflow will resume it condition by condition."
-            )
+            if _manual_report_has_checkpoint(report_path):
+                print(
+                    "  A partial manual synchronization checkpoint exists; "
+                    "the workflow will resume the unfinished conditions."
+                )
+            else:
+                print("  An older manual synchronization report exists but could not be reused.")
         reuse_report = False
 
     if reuse_report:
@@ -242,10 +269,10 @@ def main():
 
     if not reuse_report:
         _run_manual_setup(data, participant, summaries, args.host, args.port)
-        if not _manual_report_is_reusable(report_path, data):
+        if not _manual_report_has_checkpoint(report_path):
             raise SystemExit(
-                f"The manual synchronisation report is incomplete at {report_path}. "
-                "Save every available EMG/force condition in Stage 2 before continuing."
+                f"No synchronization checkpoint was saved at {report_path}. "
+                "Save a synchronization or skip a failed peak-detection condition before continuing."
             )
 
     print("3. Applying manually selected crop and synchronisation windows")

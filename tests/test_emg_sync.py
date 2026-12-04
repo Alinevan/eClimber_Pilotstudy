@@ -1,0 +1,208 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+import pandas as pd
+
+from emg_force.cli import _manual_report_is_reusable
+from emg_force.manual_synchronisation import (
+    _manual_climbing_window_result,
+    _saved_sync_result,
+)
+from emg_force import plotting
+from emg_force.synchronisation import synchronize_from_report
+
+
+class EmgSyncCheckpointTests(unittest.TestCase):
+    def test_final_plot_notes_manual_condition_without_marking_sync_failed(self):
+        t = np.linspace(0.0, 10.0, 101)
+        data = {
+            "emg": {
+                25: {
+                    "filtered": {"R.Biceps Br.": np.sin(t)},
+                    "fs": 10.0,
+                    "time_origin_s": 0.0,
+                    "crop_start_s": 0.0,
+                    "crop_end_s": 10.0,
+                    "manual_climbing_window": True,
+                }
+            },
+            "force": {
+                25: {
+                    "t": t,
+                    "forces": pd.DataFrame({"Position": np.cos(t)}),
+                    "manual_climbing_window": True,
+                }
+            },
+        }
+
+        figure = plotting.make_figure("vertical", data)
+
+        self.assertIn(
+            "Climbing window selected manually without peak detection",
+            figure.layout.title.text,
+        )
+        self.assertNotIn("Synchronization failed", figure.layout.title.text)
+
+    def test_manual_climbing_window_uses_window_starts_without_peaks(self):
+        t = np.arange(0.0, 10.0, 1.0)
+        data = {
+            "vertical": {
+                "emg": {
+                    25: {
+                        "file": "emg.c3d",
+                        "t": t,
+                    }
+                },
+                "force": {
+                    25: {
+                        "file": "force.csv",
+                        "t": t.copy(),
+                        "forces": pd.DataFrame({"Position": np.arange(10.0)}),
+                    }
+                },
+            }
+        }
+
+        result, error = _manual_climbing_window_result(
+            data,
+            "vertical|25",
+            "R.Biceps Br.",
+            "Position",
+            [4.0, 7.0],
+            [1.5, 4.0],
+        )
+
+        self.assertIsNone(error)
+        self.assertEqual(result["offset_s"], 2.5)
+        self.assertEqual(result["analysis_start_s"], 4.0)
+        self.assertEqual(result["analysis_end_s"], 6.5)
+        self.assertTrue(result["manual_climbing_window"])
+        self.assertFalse(result["peak_detection_used"])
+        self.assertNotIn("emg_peaks_s", result)
+        self.assertNotIn("force_peaks_s", result)
+
+    def test_manual_report_applies_force_shift_and_keeps_manual_metadata(self):
+        t = np.arange(0.0, 10.0, 1.0)
+        data = {
+            "vertical": {
+                "emg": {
+                    25: {
+                        "file": "emg.c3d",
+                        "t": t.copy(),
+                        "fs": 1.0,
+                        "duration": 10.0,
+                        "time_origin_s": 0.0,
+                    }
+                },
+                "force": {
+                    25: {
+                        "file": "force.csv",
+                        "t": t.copy(),
+                        "forces": pd.DataFrame({"Position": np.arange(10.0)}),
+                    }
+                },
+            }
+        }
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "manual_sync_report_P03.csv"
+            pd.DataFrame([{
+                "direction": "vertical",
+                "bws_percent": 25,
+                "synchronised": True,
+                "sync_method": "manual_climbing_window",
+                "manual_climbing_window": True,
+                "offset_s": 2.5,
+                "analysis_start_s": 4.0,
+                "analysis_end_s": 7.0,
+                "emg_crop_start_s": 0.0,
+                "emg_crop_end_s": 9.0,
+                "force_crop_start_s": 0.0,
+                "force_crop_end_s": 9.0,
+                "emg_window_start_s": 4.0,
+                "emg_window_end_s": 7.0,
+                "force_window_start_s": 1.5,
+                "force_window_end_s": 4.5,
+            }]).to_csv(path, index=False)
+
+            report = synchronize_from_report(data, path)
+
+        self.assertTrue(bool(report.iloc[0]["synchronised"]))
+        self.assertEqual(report.iloc[0]["sync_method"], "manual_climbing_window")
+        self.assertTrue(bool(report.iloc[0]["manual_climbing_window"]))
+        np.testing.assert_allclose(data["vertical"]["force"][25]["t"], [2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5])
+        self.assertNotIn("sync_peaks", data["vertical"]["emg"][25])
+        self.assertNotIn("position_sync_peaks", data["vertical"]["force"][25])
+
+    def test_pending_report_row_is_not_loaded_as_synchronised(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "manual_sync_report_P03.csv"
+            pd.DataFrame([{
+                "direction": "vertical",
+                "bws_percent": 25,
+                "synchronised": False,
+                "sync_status": "not_synchronised",
+                "offset_s": np.nan,
+                "reason": "Data available but not yet synchronized",
+            }]).to_csv(path, index=False)
+
+            self.assertIsNone(_saved_sync_result(path, "vertical|25"))
+
+    def test_partial_report_can_be_reused_when_successful_rows_cover_data(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "manual_sync_report_P03.csv"
+            pd.DataFrame([
+                {
+                    "direction": "vertical", "bws_percent": 25,
+                    "synchronised": True, "offset_s": 0.12,
+                    "analysis_start_s": 1.0, "analysis_end_s": 4.0,
+                },
+                {
+                    "direction": "horizontal", "bws_percent": 50,
+                    "synchronised": False, "offset_s": np.nan,
+                    "analysis_start_s": np.nan, "analysis_end_s": np.nan,
+                },
+            ]).to_csv(path, index=False)
+
+            data = {
+                "vertical": {"emg": {25: {}}, "force": {25: {}}},
+                "horizontal": {"emg": {}, "force": {50: {}}},
+            }
+            self.assertTrue(_manual_report_is_reusable(path, data))
+
+    def test_final_sync_report_marks_available_pending_data(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "manual_sync_report_P03.csv"
+            pd.DataFrame([{
+                "direction": "vertical",
+                "bws_percent": 25,
+                "synchronised": False,
+                "sync_status": "not_synchronised",
+                "offset_s": np.nan,
+                "reason": "Data available but not yet synchronized",
+            }]).to_csv(path, index=False)
+            data = {
+                "vertical": {
+                    "emg": {25: {"file": "emg.c3d"}},
+                    "force": {
+                        25: {
+                            "file": "force.csv",
+                            "t": np.array([0.0, 1.0]),
+                            "forces": pd.DataFrame({"Position": [0.0, 1.0]}),
+                        }
+                    },
+                }
+            }
+
+            report = synchronize_from_report(data, path)
+
+            self.assertEqual(len(report), 1)
+            self.assertFalse(bool(report.iloc[0]["synchronised"]))
+            self.assertEqual(report.iloc[0]["sync_status"], "not_synchronised")
+            self.assertIn("Data available but not yet synchronized", report.iloc[0]["reason"])
+
+
+if __name__ == "__main__":
+    unittest.main()

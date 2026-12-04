@@ -138,12 +138,13 @@ def _extract_direct_checkbox(paragraphs, participant, source_file, question_id,
     index = _find_paragraph_index(paragraphs, question_id)
     if index is None:
         return [], [f"{question_id}: question not found"], order
-    paragraph = _checkbox_paragraph(paragraphs, index)
-    selected, warning = _checkbox_answers(paragraph, options)
+    question_paragraph = paragraphs[index]
+    answer_paragraph = _checkbox_paragraph(paragraphs, index)
+    selected, warning = _checkbox_answers(answer_paragraph, options)
     if warning:
         return [], [f"{question_id}: {warning}"], order
     return [_record(
-        participant, source_file, section, question_id, _question_prompt(paragraph.text),
+        participant, source_file, section, question_id, _question_prompt(question_paragraph.text),
         "; ".join(selected) if selected else "None selected", "checkbox", order=order,
     )], [], order + 1
 

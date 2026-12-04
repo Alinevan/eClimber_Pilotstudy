@@ -8,6 +8,14 @@ from .emg_processing import channel_side_and_muscle
 from .utils import lowpass
 
 
+def _is_manual_climbing_window(entry):
+    """Return whether a condition used manual windows instead of peak detection."""
+    value = entry.get("manual_climbing_window", False)
+    if str(value).strip().lower() in {"true", "1", "yes"}:
+        return True
+    return str(entry.get("sync_method", "")).strip().lower() == "manual_climbing_window"
+
+
 def color_for(bws: int) -> str:
     if bws in cfg.COLORS:
         return cfg.COLORS[bws]
@@ -401,16 +409,27 @@ def make_figure(direction, d, normalize=False, emg_unit=None,
     # Synchronisation is successful only when both the EMG and force-side
     # sync peaks were found for the same BWS condition.
     sync_failed = []
+    manual_windows = []
+    manual_bws = set()
     for bws in sorted(set(emg) & set(force)):
+        if (_is_manual_climbing_window(emg[bws])
+                or _is_manual_climbing_window(force[bws])):
+            manual_windows.append(f"BWS {bws}%")
+            manual_bws.add(bws)
         emg_ok = emg[bws].get("sync_peaks") is not None
         force_ok = (force[bws].get("sync_peaks") is not None
                     and force[bws].get("sync_col") is not None)
-        if not (emg_ok and force_ok):
+        if not (emg_ok and force_ok) and bws not in manual_bws:
             sync_failed.append(f"BWS {bws}%")
 
     status_lines = []
     if missing:
         status_lines.append(f"Missing: {', '.join(missing)}")
+    if manual_windows:
+        status_lines.append(
+            "Climbing window selected manually without peak detection for: "
+            + ", ".join(manual_windows)
+        )
     if sync_failed:
         status_lines.append(f"Synchronization failed for: {', '.join(sync_failed)}")
     subtitle = "".join(f"<br><sup>{line}</sup>" for line in status_lines)

@@ -2,9 +2,9 @@
 """Interactive manual force/EMG synchronisation.
 
 This is the required synchronization workflow: crop the derived signals,
-select the EMG and force/position windows directly in the browser, detect the
-three EMG peaks and three position dips in those selected windows, and inspect
-the resulting shift before saving it to a report.
+select the EMG and force/position windows directly in the browser, then either
+detect the three EMG peaks and three position dips or use the selected climbing
+windows directly when a measurement has no synchronisation pulses.
 
 Usage:
     python -m emg_force.manual_synchronisation
@@ -16,7 +16,8 @@ ranges and press "Save this condition and go to next"; pressing the button
 with the full range selected still saves the full recording. Missing raw files
 are reported but are not added to the workflow. After Stage 1 is closed,
 Stage 2 opens using only those saved crop files and walks through the same
-available pairs for manual peak/dip-window selection. All plots are
+available pairs. For each condition, the user can run the automatic peak/dip-
+window path or select the climbing window manually. All plots are
 independently zoomable and the original recordings are never modified.
 """
 import argparse
@@ -54,6 +55,18 @@ def _parse_condition(value):
 def _condition_label(value):
     direction, bws = _parse_condition(value)
     return f"{direction.capitalize()} — BWS {bws}%"
+
+
+def _is_manual_climbing_window(result):
+    """Return whether a report/result uses manual windows instead of peaks."""
+    if not result:
+        return False
+    value = result.get("manual_climbing_window", False)
+    return (
+        str(value).strip().lower() in {"true", "1", "yes"}
+        or str(result.get("sync_method", "")).strip().lower()
+        == "manual_climbing_window"
+    )
 
 
 def _biceps_channels(entry):
@@ -215,14 +228,16 @@ def _save_detection_windows(path, result):
 def _save_report(path, result):
     row = {key: value for key, value in result.items()
            if key not in {"emg_peaks_s", "force_peaks_s"}}
-    row["emg_peaks_s"] = json.dumps(result["emg_peaks_s"])
-    row["force_peaks_s"] = json.dumps(result["force_peaks_s"])
+    for key in ("emg_peaks_s", "force_peaks_s"):
+        if key in result:
+            row[key] = json.dumps(result[key])
     new = pd.DataFrame([row])
     if path.exists():
         old = pd.read_csv(path)
         old = old[~((old["direction"] == result["direction"]) &
                     (old["bws_percent"] == result["bws_percent"]))]
         new = pd.concat([old, new], ignore_index=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     new.to_csv(path, index=False)
 
 
@@ -265,6 +280,9 @@ def _saved_sync_result(path, condition):
         return None
     matches = saved[(saved["direction"].astype(str) == direction) &
                     (pd.to_numeric(saved["bws_percent"], errors="coerce") == bws)]
+    if "synchronised" in matches.columns:
+        status = matches["synchronised"].astype(str).str.strip().str.lower()
+        matches = matches[status.isin({"true", "1", "yes"})]
     if matches.empty:
         return None
     row = matches.iloc[-1]
@@ -284,10 +302,25 @@ def _saved_sync_result(path, condition):
     return result
 
 
+def _save_unsynchronised_checkpoint(path, selection, reason):
+    """Save a skipped condition without making it look synchronized."""
+    checkpoint = dict(selection)
+    checkpoint.update(
+        synchronised=False,
+        sync_status="not_synchronised",
+        reason=reason,
+        offset_s=np.nan,
+        analysis_start_s=np.nan,
+        analysis_end_s=np.nan,
+    )
+    _save_report(path, checkpoint)
+
+
 def _window_selection_result(data, condition, emg_channel, force_channel,
                              emg_window, force_window,
-                             manual_analysis_end_s=None):
-    """Build the standalone record for one selected detection-window pair."""
+                             manual_analysis_end_s=None,
+                             detection_mode="valleys"):
+    """Build the standalone record for one selected window pair."""
     direction, bws = _parse_condition(condition)
     emg = data[direction]["emg"][bws]
     force = data[direction]["force"][bws]
@@ -306,7 +339,7 @@ def _window_selection_result(data, condition, emg_channel, force_channel,
         "emg_crop_end_s": float(emg["t"][-1]),
         "force_crop_start_s": float(force["t"][0]),
         "force_crop_end_s": float(force["t"][-1]),
-        "detection_mode": "valleys",
+        "detection_mode": detection_mode,
         "position_channel": force_channel,
     }
     if manual_analysis_end_s is not None:
@@ -317,6 +350,58 @@ def _window_selection_result(data, condition, emg_channel, force_channel,
         if manual_analysis_end_s is not None and np.isfinite(manual_analysis_end_s):
             result["manual_analysis_end_s"] = manual_analysis_end_s
     return result
+
+
+def _manual_climbing_window_result(data, condition, emg_channel, force_channel,
+                                   emg_window, force_window):
+    """Build a synchronization result from two manually selected windows.
+
+    The selected starts are the synchronization references. The force signal is
+    shifted so that its climbing-window start coincides with the EMG climbing-
+    window start. The common analysis window is the overlap of the EMG window
+    and the shifted force window; no peak detector is called.
+    """
+    direction, bws = _parse_condition(condition)
+    emg = data[direction]["emg"][bws]
+    force = data[direction]["force"][bws]
+    emg_start, emg_end = sorted((float(emg_window[0]), float(emg_window[1])))
+    force_start, force_end = sorted((float(force_window[0]), float(force_window[1])))
+    if emg_end <= emg_start or force_end <= force_start:
+        return None, "Both manually selected climbing windows must have a positive duration."
+
+    offset = emg_start - force_start
+    aligned_force_end = force_end + offset
+    analysis_end = min(emg_end, aligned_force_end)
+    return {
+        "direction": direction,
+        "bws_percent": bws,
+        "force_file": force["file"],
+        "emg_file": emg["file"],
+        "emg_channel": emg_channel,
+        "force_channel": force_channel,
+        "force_window_start_s": force_start,
+        "force_window_end_s": force_end,
+        "aligned_force_window_start_s": emg_start,
+        "aligned_force_window_end_s": aligned_force_end,
+        "emg_window_start_s": emg_start,
+        "emg_window_end_s": emg_end,
+        "emg_crop_start_s": float(emg["t"][0]),
+        "emg_crop_end_s": float(emg["t"][-1]),
+        "force_crop_start_s": float(force["t"][0]),
+        "force_crop_end_s": float(force["t"][-1]),
+        "detection_mode": "manual_climbing_window",
+        "sync_method": "manual_climbing_window",
+        "manual_climbing_window": True,
+        "peak_detection_used": False,
+        "manual_window_note": "Climbing window was selected manually without peak detection.",
+        "offset_s": offset,
+        "analysis_start_s": emg_start,
+        "analysis_end_s": analysis_end,
+        "analysis_window_method": (
+            "manual climbing window selected in EMG and force without peak detection"
+        ),
+        "synchronised": True,
+    }, None
 
 
 def _window_selection_matches(saved, emg_channel, force_channel,
@@ -397,6 +482,9 @@ def _detect_sync_result(data, condition, detection_mode, force_channel,
         "force_crop_start_s": float(force["t"][0]),
         "force_crop_end_s": float(force["t"][-1]),
         "detection_mode": detection_mode,
+        "sync_method": "peak_detection",
+        "manual_climbing_window": False,
+        "peak_detection_used": True,
         "offset_s": offset,
         "peak_offset_spread_s": spread,
         "emg_peaks_s": np.round(emg_peaks, 6).tolist(),
@@ -563,7 +651,9 @@ def _make_stage_figure(data, condition, stage, crop_window=None,
         title=(f"{_condition_label(condition)} — "
                f"{'processed EMG' if stage == 'emg' else 'raw force/position'}"
                + (f" — force shifted {float(sync_result.get('offset_s', 0.0)):+.3f} s"
-                  if sync_result and stage == "force" else "")),
+                  if sync_result and stage == "force" else "")
+               + (" — manual climbing window; no peak detection"
+                  if _is_manual_climbing_window(sync_result) else "")),
         template="plotly_white",
         height=max(420, 145 * len(titles)),
         margin=dict(t=70, r=30, b=55, l=70),
@@ -634,7 +724,8 @@ def _apply_horizontal_endpoint(preview, direction, selected_end):
     callback makes the saved report robust to the two browser callbacks
     completing in a different order.
     """
-    if preview is None or str(direction).lower() != "horizontal":
+    if (preview is None or str(direction).lower() != "horizontal"
+            or _is_manual_climbing_window(preview)):
         return preview
     try:
         selected_end = float(selected_end)
@@ -876,9 +967,10 @@ def create_sync_app(data, participant, output_dir):
         html.H2("Stage 2 of 2 — Select synchronization windows"),
         html.P(
             "The data shown here are the saved crop files from Stage 1. "
-            "For each condition, select the EMG window containing the three "
-            "biceps peaks and the force/position window containing the three dips. "
-            "First save the peak/dip windows. Then run detection and synchronization."
+            "For each condition, select the EMG and force/position windows. "
+            "Use the automatic button to save the windows and detect the three "
+            "peaks/dips in one step. If synchronisation pulses are missing, use "
+            "the manual button to use the selected climbing windows directly."
         ),
         html.Div(id="sync-progress", style={"fontWeight": "bold", "marginBottom": "4px"}),
         html.H3(id="sync-condition"),
@@ -897,21 +989,21 @@ def create_sync_app(data, participant, output_dir):
             value=first_force_channel,
             clearable=False,
         ),
-        html.H4("2A. EMG peak-detection window"),
+        html.H4("2A. EMG synchronization / climbing window"),
         dcc.Graph(
             id="sync-emg-graph",
             figure=_make_stage_figure(data, first, "emg", crop_window=first_crop["emg"],
                                       detection_window=first_emg_window, sync_result=first_result),
             config={"displaylogo": False, "scrollZoom": True},
         ),
-        html.Label("EMG peak-detection window — select the range containing the three peaks"),
+        html.Label("EMG window — select the climbing window, or the range containing the three peaks"),
         dcc.RangeSlider(
             id="sync-emg-window",
             min=first_crop["emg"][0], max=max(first_crop["emg"][1], first_crop["emg"][0] + 1.0),
             value=first_emg_window, allowCross=False,
             tooltip={"placement": "bottom", "always_visible": True},
         ),
-        html.H4("2B. Force position-dip detection window"),
+        html.H4("2B. Force/position synchronization / climbing window"),
         dcc.Graph(
             id="sync-force-graph",
             figure=_make_stage_figure(data, first, "force", crop_window=first_crop["force"],
@@ -936,7 +1028,7 @@ def create_sync_app(data, participant, output_dir):
             disabled=True,
             tooltip={"placement": "bottom", "always_visible": True},
         ),
-        html.Label("Force/position dip-detection window — select the range containing the three dips"),
+        html.Label("Force/position window — select the climbing window, or the range containing the three dips"),
         dcc.RangeSlider(
             id="sync-force-window",
             min=first_crop["force"][0], max=max(first_crop["force"][1], first_crop["force"][0] + 1.0),
@@ -954,8 +1046,24 @@ def create_sync_app(data, participant, output_dir):
         ),
         html.Div([
             html.Button("Previous condition", id="sync-previous", n_clicks=0),
-            html.Button("Save peak/dip windows", id="sync-save-windows", n_clicks=0),
-            html.Button("Detect peaks/dips and show alignment", id="sync-preview", n_clicks=0),
+            html.Button(
+                "Save windows, detect peaks/dips, and show alignment",
+                id="sync-preview",
+                n_clicks=0,
+            ),
+            html.Button(
+                "Use selected climbing windows — no peak detection",
+                id="sync-manual-window",
+                n_clicks=0,
+                style={"backgroundColor": "#2e7d32", "color": "white"},
+            ),
+            html.Button(
+                "Skip — peaks not detected; return later",
+                id="sync-skip",
+                n_clicks=0,
+                disabled=True,
+                style={"backgroundColor": "#ef6c00", "color": "white"},
+            ),
         ], style={"display": "flex", "gap": "10px", "margin": "16px 0"}),
         html.Div(id="sync-preview-status", style={"whiteSpace": "pre-wrap", "marginBottom": "8px"}),
         html.Button("Save synchronization and go to next", id="sync-run-next", n_clicks=0,
@@ -993,10 +1101,16 @@ def create_sync_app(data, participant, output_dir):
         direction, bws = _parse_condition(condition)
         emg_channels = _biceps_channels(data[direction]["emg"][bws])
         channels = list(data[direction]["force"][bws]["forces"].columns)
-        if saved:
-            note = "A saved synchronization result was loaded. Adjust the windows and save again if needed."
+        if saved and _is_manual_climbing_window(saved):
+            note = (
+                "A manually selected climbing window was loaded. No peak detection "
+                "was used for this condition. Adjust the windows and select the "
+                "manual option again if needed."
+            )
+        elif saved:
+            note = "A saved peak-detection synchronization result was loaded. Adjust the windows and save again if needed."
         elif saved_windows:
-            note = "Saved peak/dip windows were loaded. Adjust them if needed, then save again."
+            note = "Saved peak/dip detection windows were loaded. Adjust them if needed, then use the automatic button."
         else:
             note = "No peak/dip windows saved yet for this condition."
         return (
@@ -1007,8 +1121,8 @@ def create_sync_app(data, participant, output_dir):
             [{"label": channel, "value": channel} for channel in channels], force_channel,
             crop["emg"][0], max(crop["emg"][1], crop["emg"][0] + 1.0), emg_window,
             crop["force"][0], max(crop["force"][1], crop["force"][0] + 1.0), force_window,
-            "Detect peaks/dips, synchronize, and finish" if index == len(conditions) - 1
-            else "Detect peaks/dips, synchronize, and go to next",
+            "Save synchronization and finish" if index == len(conditions) - 1
+            else "Save synchronization and go to next",
             index == 0,
         )
 
@@ -1037,13 +1151,14 @@ def create_sync_app(data, participant, output_dir):
         Output("sync-preview-status", "children"),
         Output("sync-offset-value", "value"),
         Output("sync-run-next", "disabled"),
+        Output("sync-skip", "disabled"),
         Output("sync-calculation-end", "min"),
         Output("sync-calculation-end", "max"),
         Output("sync-calculation-end", "value"),
         Output("sync-calculation-end", "disabled"),
         Input("sync-index", "data"),
-        Input("sync-save-windows", "n_clicks"),
         Input("sync-preview", "n_clicks"),
+        Input("sync-manual-window", "n_clicks"),
         State("sync-emg-channel", "value"),
         State("sync-force-channel", "value"),
         State("sync-emg-window", "value"),
@@ -1052,7 +1167,7 @@ def create_sync_app(data, participant, output_dir):
         State("sync-calculation-end", "value"),
         prevent_initial_call=False,
     )
-    def prepare_sync_preview(index, _save_window_clicks, _preview_clicks,
+    def prepare_sync_preview(index, _preview_clicks, _manual_window_clicks,
                              emg_channel, force_channel, emg_window, force_window,
                              preview, calculation_end):
         index = min(max(int(index or 0), 0), len(conditions) - 1)
@@ -1062,61 +1177,58 @@ def create_sync_app(data, participant, output_dir):
             saved = _saved_sync_result(report_path, condition)
             if saved:
                 end_controls = _calculation_end_slider_state(data, condition, saved)
-                return (saved, "Saved synchronization loaded. The automatic shift is shown below.",
-                        float(saved.get("offset_s", 0.0)), False,
+                if _is_manual_climbing_window(saved):
+                    low, high, value, _disabled = end_controls
+                    end_controls = (low, high, value, True)
+                message = (
+                    "Saved manual climbing-window synchronization loaded. No peak "
+                    "detection was used; the force shift is shown below."
+                    if _is_manual_climbing_window(saved)
+                    else "Saved peak-detection synchronization loaded. The automatic shift is shown below."
+                )
+                return (saved, message,
+                        float(saved.get("offset_s", 0.0)), False, True,
                         *end_controls)
             end_controls = _calculation_end_slider_state(data, condition, None)
-            return (None, "Save the peak/dip windows, then detect to preview the alignment.",
-                    0.0, True, *end_controls)
+            return (None, "Select the peak/dip windows, then use the automatic detection button or the manual climbing-window button.",
+                    0.0, True, True, *end_controls)
 
-        saved_windows = _saved_window_selection(detection_report_path, condition)
-        if ctx.triggered_id == "sync-save-windows":
-            direction, _bws = _parse_condition(condition)
-            preview_with_endpoint = _apply_horizontal_endpoint(
-                preview, direction, calculation_end
+        if ctx.triggered_id == "sync-manual-window":
+            result, error = _manual_climbing_window_result(
+                data, condition, emg_channel, force_channel, emg_window, force_window,
             )
-            manual_endpoint = None
-            if (preview_with_endpoint is not None
-                    and direction == "horizontal"
-                    and str(preview_with_endpoint.get("analysis_window_method", ""))
-                    .startswith("horizontal: manual endpoint selected")):
-                manual_endpoint = preview_with_endpoint.get("analysis_end_s")
+            if error:
+                end_controls = _calculation_end_slider_state(data, condition, None)
+                return (None, error, 0.0, True, True, *end_controls)
             selection = _window_selection_result(
                 data, condition, emg_channel, force_channel, emg_window, force_window,
-                manual_analysis_end_s=manual_endpoint,
+                detection_mode="manual_climbing_window",
             )
             _save_detection_windows(detection_report_path, selection)
-            if manual_endpoint is not None and preview_with_endpoint is not None:
-                low, high, value, _disabled = _calculation_end_slider_state(
-                    data, condition, preview_with_endpoint
-                )
-                # Keep the selected endpoint visible while the new peak/dip
-                # detection is waiting to be run; it is re-applied below.
-                end_controls = (low, high, value, True)
-                endpoint_note = (
-                    " The selected horizontal calculation endpoint was retained "
-                    "and will be reapplied after detection."
-                )
-            else:
-                end_controls = _calculation_end_slider_state(data, condition, None)
-                endpoint_note = ""
+            low, high, value, _disabled = _calculation_end_slider_state(
+                data, condition, result
+            )
             return (
-                None,
-                f"Saved the peak/dip windows for {_condition_label(condition)}. "
-                "Now press Detect peaks/dips and show alignment." + endpoint_note,
-                0.0, True, *end_controls,
+                result,
+                f"Manual climbing window selected in EMG and force/position.\n"
+                f"Force shift by climbing-window starts: {result['offset_s']:+.3f} s.\n"
+                "No peak detection was used. Inspect the aligned green window, then save.",
+                float(result["offset_s"]), False, True,
+                low, high, value, True,
             )
 
-        if saved_windows is None:
-            end_controls = _calculation_end_slider_state(data, condition, None)
-            return (None, "First press 'Save peak/dip windows'.", 0.0,
-                    True, *end_controls)
-        if not _window_selection_matches(saved_windows, emg_channel, force_channel,
-                                         emg_window, force_window):
-            end_controls = _calculation_end_slider_state(data, condition, None)
-            return (None, "The selected windows changed after the last save. Save the windows again.",
-                    0.0, True, *end_controls)
-
+        # The automatic path deliberately saves the current windows and runs
+        # detection in one action. A previously selected horizontal endpoint
+        # is retained only when the detection windows themselves did not change.
+        saved_windows = _saved_window_selection(detection_report_path, condition)
+        previous_windows = saved_windows if _window_selection_matches(
+            saved_windows, emg_channel, force_channel, emg_window, force_window
+        ) else None
+        selection = _window_selection_result(
+            data, condition, emg_channel, force_channel, emg_window, force_window,
+            detection_mode="valleys",
+        )
+        _save_detection_windows(detection_report_path, selection)
         result, error = _detect_sync_result(
             data, condition, "valleys", force_channel, emg_window, force_window,
             emg_channel=emg_channel,
@@ -1124,9 +1236,9 @@ def create_sync_app(data, participant, output_dir):
         if error:
             end_controls = _calculation_end_slider_state(data, condition, None)
             return (None, error + " Adjust the windows and try again.", 0.0,
-                    True, *end_controls)
+                    True, False, *end_controls)
         direction, _bws = _parse_condition(condition)
-        result = _restore_saved_horizontal_endpoint(result, direction, saved_windows)
+        result = _restore_saved_horizontal_endpoint(result, direction, previous_windows)
         if direction == "horizontal":
             if result.get("analysis_return_detected"):
                 window_note = (
@@ -1152,7 +1264,7 @@ def create_sync_app(data, participant, output_dir):
             f"Detected 3 position valleys on {force_channel}: {np.round(result['force_peaks_s'], 3).tolist()} s\n"
             f"Automatic force shift: {result['offset_s']:+.3f} s. Inspect the crosses, then save.\n"
             f"{window_note}",
-            float(result["offset_s"]), False, *end_controls,
+            float(result["offset_s"]), False, True, *end_controls,
         )
 
     @app.callback(
@@ -1173,6 +1285,11 @@ def create_sync_app(data, participant, output_dir):
         if direction != "horizontal":
             return (no_update,
                     "Manual calculation-end selection is only available for horizontal trials.",
+                    no_update)
+        if _is_manual_climbing_window(preview):
+            return (no_update,
+                    "The manually selected EMG and force windows define the climbing window; "
+                    "the endpoint slider is not used.",
                     no_update)
 
         points = click_data.get("points") or []
@@ -1216,6 +1333,11 @@ def create_sync_app(data, participant, output_dir):
         direction, _bws = _parse_condition(condition)
         if direction != "horizontal":
             return no_update, no_update
+        if _is_manual_climbing_window(preview):
+            return no_update, (
+                "The manually selected EMG and force windows define the climbing window; "
+                "the endpoint slider is not used."
+            )
         try:
             selected_end = float(selected_end)
             start = float(preview["analysis_start_s"])
@@ -1247,6 +1369,7 @@ def create_sync_app(data, participant, output_dir):
         Output("sync-status", "children"),
         Input("sync-run-next", "n_clicks"),
         Input("sync-previous", "n_clicks"),
+        Input("sync-skip", "n_clicks"),
         State("sync-index", "data"),
         State("sync-emg-channel", "value"),
         State("sync-force-channel", "value"),
@@ -1256,7 +1379,7 @@ def create_sync_app(data, participant, output_dir):
         State("sync-calculation-end", "value"),
         prevent_initial_call=True,
     )
-    def navigate_sync(_save_clicks, _previous_clicks, index, emg_channel,
+    def navigate_sync(_save_clicks, _previous_clicks, _skip_clicks, index, emg_channel,
                       force_channel, emg_window, force_window, preview,
                       calculation_end):
         index = min(max(int(index or 0), 0), len(conditions) - 1)
@@ -1266,12 +1389,51 @@ def create_sync_app(data, participant, output_dir):
         condition = conditions[index]
         direction, _bws = _parse_condition(condition)
         preview = _apply_horizontal_endpoint(preview, direction, calculation_end)
+
+        if ctx.triggered_id == "sync-skip":
+            # This button is enabled only after detection has failed. Keep the
+            # guard here as well so a successful preview cannot be skipped.
+            if preview is not None:
+                return index, "Peaks were detected. Save the synchronization before continuing."
+            saved_windows = _saved_window_selection(detection_report_path, condition)
+            if saved_windows is None or not _window_selection_matches(
+                    saved_windows, emg_channel, force_channel, emg_window, force_window):
+                return index, "Save the current peak/dip windows, then try detection before skipping."
+            selection = _window_selection_result(
+                data, condition, emg_channel, force_channel, emg_window, force_window,
+            )
+            _save_detection_windows(detection_report_path, selection)
+            _save_unsynchronised_checkpoint(
+                report_path,
+                selection,
+                "Data available but not yet synchronized; peak detection failed and the condition was skipped for later manual review.",
+            )
+            status = (
+                f"Skipped {_condition_label(condition)} for now.\n"
+                "Data are available but not yet synchronized. The selected windows were saved; "
+                "rerun the workflow later to complete this condition.\n"
+            )
+            if index < len(conditions) - 1:
+                return index + 1, status + "Continue with the next condition."
+            return index, status + "All remaining conditions are complete. Press Ctrl+C in the terminal."
+
         saved_windows = _saved_window_selection(detection_report_path, condition)
         if preview is None:
-            return index, "Detect peaks/dips and inspect the alignment before saving."
+            return index, (
+                "Choose either the automatic peak/dip button or the manual "
+                "climbing-window button before saving."
+            )
         if saved_windows is None or not _window_selection_matches(
                 saved_windows, emg_channel, force_channel, emg_window, force_window):
-            return index, "Save the current peak/dip windows, then detect the alignment again."
+            if _is_manual_climbing_window(preview):
+                return index, (
+                    "The selected windows changed. Press the manual climbing-window "
+                    "button again before saving."
+                )
+            return index, (
+                "The selected windows changed. Press the automatic save-and-detect "
+                "button again before saving."
+            )
         if (preview.get("emg_channel") != emg_channel or
                 preview.get("force_channel") != force_channel or
                 not np.allclose([preview.get("emg_window_start_s"), preview.get("emg_window_end_s")], emg_window) or
@@ -1281,13 +1443,23 @@ def create_sync_app(data, participant, output_dir):
             return index, "The calculation window could not be identified. Adjust the force alignment and try again."
 
         _save_report(report_path, preview)
-        status = (
-            f"Saved {_condition_label(condition)}.\n"
-            f"EMG peaks ({emg_channel}): {np.round(preview['emg_peaks_s'], 3).tolist()} s\n"
-            f"Position valleys ({force_channel}): {np.round(preview['force_peaks_s'], 3).tolist()} s\n"
-            f"Saved force shift: {preview['offset_s']:+.3f} s\n"
-            f"Calculation window: {preview['analysis_start_s']:.3f}–{preview['analysis_end_s']:.3f} s\n"
-        )
+        if _is_manual_climbing_window(preview):
+            status = (
+                f"Saved {_condition_label(condition)}.\n"
+                "Climbing window was selected manually in EMG and force/position; "
+                "no peak detection was used.\n"
+                f"Saved force shift by window starts: {preview['offset_s']:+.3f} s\n"
+                f"Climbing window: {preview['analysis_start_s']:.3f}–"
+                f"{preview['analysis_end_s']:.3f} s\n"
+            )
+        else:
+            status = (
+                f"Saved {_condition_label(condition)}.\n"
+                f"EMG peaks ({emg_channel}): {np.round(preview['emg_peaks_s'], 3).tolist()} s\n"
+                f"Position valleys ({force_channel}): {np.round(preview['force_peaks_s'], 3).tolist()} s\n"
+                f"Saved force shift: {preview['offset_s']:+.3f} s\n"
+                f"Calculation window: {preview['analysis_start_s']:.3f}–{preview['analysis_end_s']:.3f} s\n"
+            )
         if index < len(conditions) - 1:
             return index + 1, status + "Continue with the next condition."
         return index, status + "All available synchronization results were saved. To finish, press Ctrl+C in the terminal."
