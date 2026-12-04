@@ -29,6 +29,7 @@ from .manual_synchronisation import (
     _condition_label,
     _condition_values,
     _make_stage_figure,
+    _parse_condition,
     _report_path,
     _save_report,
     _saved_sync_result,
@@ -64,18 +65,49 @@ def _review_windows(data, condition, automatic, saved=None):
     crop = _condition_crop_bounds(data, condition)
     offset = float(automatic.get("offset_s", 0.0))
     force_bounds = [crop["force"][0] + offset, crop["force"][1] + offset]
-    default = [float(automatic["analysis_start_s"]), float(automatic["analysis_end_s"])]
+    direction, bws = _parse_condition(condition)
+    analysis_start = float(automatic["analysis_start_s"])
+    automatic_end = float(automatic["analysis_end_s"])
+
+    # The defaults are intentionally generous starting points for manual
+    # review. The slider handles remain editable in every condition.
+    emg_default_end = (
+        crop["emg"][1] if direction == "vertical" else automatic_end
+    )
+    force_default_end = force_bounds[1]
+    if direction == "vertical":
+        force_entry = data[direction]["force"][bws]
+        position_channel = (
+            automatic.get("position_channel")
+            or automatic.get("force_channel")
+        )
+        if position_channel in force_entry["forces"]:
+            raw_t = np.asarray(force_entry["t"], dtype=float)
+            position = force_entry["forces"][position_channel].to_numpy(dtype=float)
+            aligned_t = raw_t + offset
+            valid = (
+                np.isfinite(aligned_t) & np.isfinite(position)
+                & (aligned_t >= analysis_start)
+            )
+            if valid.any():
+                valid_indices = np.flatnonzero(valid)
+                candidate_end = float(aligned_t[valid_indices[np.argmax(position[valid])]])
+                if candidate_end > analysis_start:
+                    force_default_end = min(max(candidate_end, force_bounds[0]), force_bounds[1])
+
+    default_emg = [analysis_start, emg_default_end]
+    default_force = [analysis_start, force_default_end]
     if saved:
         emg = [
-            float(saved.get("manual_emg_window_start_s", default[0])),
-            float(saved.get("manual_emg_window_end_s", default[1])),
+            float(saved.get("manual_emg_window_start_s", default_emg[0])),
+            float(saved.get("manual_emg_window_end_s", default_emg[1])),
         ]
         force = [
-            float(saved.get("manual_force_window_start_aligned_s", default[0])),
-            float(saved.get("manual_force_window_end_aligned_s", default[1])),
+            float(saved.get("manual_force_window_start_aligned_s", default_force[0])),
+            float(saved.get("manual_force_window_end_aligned_s", default_force[1])),
         ]
     else:
-        emg, force = list(default), list(default)
+        emg, force = default_emg, default_force
     return _clamp(emg, crop["emg"]), _clamp(force, force_bounds), crop, force_bounds
 
 

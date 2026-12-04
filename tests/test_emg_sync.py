@@ -6,7 +6,11 @@ import numpy as np
 import pandas as pd
 
 from emg_force.cli import _manual_report_is_reusable
-from emg_force.manual_window_review import _comparison_table, _manual_result
+from emg_force.manual_window_review import (
+    _comparison_table,
+    _manual_result,
+    _review_windows,
+)
 from emg_force.manual_synchronisation import (
     _manual_climbing_window_result,
     _saved_sync_result,
@@ -16,6 +20,57 @@ from emg_force.synchronisation import synchronize_from_report
 
 
 class EmgSyncCheckpointTests(unittest.TestCase):
+    def test_manual_review_defaults_vertical_endpoints_to_requested_signals(self):
+        t = np.arange(0.0, 11.0, 1.0)
+        data = {
+            "vertical": {
+                "emg": {25: {"t": t}},
+                "force": {25: {
+                    "t": t,
+                    "forces": pd.DataFrame({"Position": [0, 1, 2, 3, 4, 5, 6, 9, 7, 6, 5]}),
+                }},
+            }
+        }
+        automatic = {
+            "offset_s": 1.0,
+            "analysis_start_s": 4.0,
+            "analysis_end_s": 7.0,
+            "force_channel": "Position",
+            "position_channel": "Position",
+        }
+
+        emg, force, _crop, _bounds = _review_windows(
+            data, "vertical|25", automatic
+        )
+
+        self.assertEqual(emg, [4.0, 10.0])
+        self.assertEqual(force, [4.0, 8.0])
+
+    def test_manual_review_defaults_horizontal_force_end_to_signal_end(self):
+        t = np.arange(0.0, 11.0, 1.0)
+        data = {
+            "horizontal": {
+                "emg": {25: {"t": t}},
+                "force": {25: {
+                    "t": t,
+                    "forces": pd.DataFrame({"Position": np.arange(11.0)}),
+                }},
+            }
+        }
+        automatic = {
+            "offset_s": 1.0,
+            "analysis_start_s": 4.0,
+            "analysis_end_s": 7.0,
+            "force_channel": "Position",
+            "position_channel": "Position",
+        }
+
+        _emg, force, _crop, _bounds = _review_windows(
+            data, "horizontal|25", automatic
+        )
+
+        self.assertEqual(force, [4.0, 11.0])
+
     def test_manual_review_keeps_peak_alignment_and_changes_window(self):
         automatic = {
             "offset_s": 2.0,
