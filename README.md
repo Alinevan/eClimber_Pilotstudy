@@ -163,10 +163,37 @@ transferred to the force/position signal. It writes a
 separate `manual_climbing_window_review_P##.csv` plus automatic/manual outcome
 and comparison tables under `output_manual_window_comparison/summaries/`; the
 automatic report and crops are read from `output/` and are not overwritten.
+After all conditions are saved, it also writes the same final interactive HTML
+plots as the main workflow under
+`output_manual_window_comparison/plots/final/`, but using the manual-window
+outcomes. If the participant already has a manual-review report, its saved
+windows are detected at startup and the program asks whether to reuse them and
+run the remaining calculations/plots or reopen the review interface. Saving a
+condition again replaces only that condition's previous manual window.
 The default manual start is exactly the synchronized final peak/dip. For
 vertical trials, the default end is the post-start maximum of the position
 signal; for horizontal trials, the default duration is 20 seconds. The single
 range selector remains editable.
+
+After the manual-window workflow successfully calculates both automatic and
+manual outcome tables, it automatically refreshes the bilateral comparison
+table for that participant. Rerunning the workflow overwrites the participant
+table with the updated results.
+
+For a manual refresh or a separate data folder, run:
+
+~~~text
+python -m emg_force.analyze_window_comparison \
+  --source-summaries /path/to/Data_Analysis/output_manual_window_comparison/summaries \
+  --output /path/to/Data_Analysis/output_manual_window_comparison/bilateral_comparison_tables
+~~~
+
+This creates two files per participant:
+normalization_references_P##.csv contains one row per muscle with the
+automatic/manual normalization references and over-5-percent flags, while
+bilateral_outcomes_P##.csv contains one row per direction, BWS level, and
+muscle with bilateral raw and normalized mean-envelope, iEMG, and RMS values,
+window durations, and signed, absolute, and percentage differences.
 
 The raw-data viewer can be run with:
 

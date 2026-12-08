@@ -23,6 +23,7 @@ from common.paths import output_subdirectory
 from . import config as cfg
 from . import io as data_loading
 from . import output_calculations as outcalc
+from . import plotting
 from . import synchronisation
 from .cli import _load_saved_crops, _manual_report_is_reusable, ask_participant, get_data_folder
 from .manual_synchronisation import (
@@ -352,7 +353,19 @@ def _review_complete(path, data):
     )
 
 
-def _run_comparison(data, auto_report, manual_report, summaries, force_dir, participant):
+def _ask_reuse_manual_windows(path):
+    """Ask whether a complete manual review should be reused."""
+    answer = input(
+        f"Existing manual climbing windows found at {path}. "
+        "Reuse them and run the remaining calculations/plots? [y/N]: "
+    ).strip().lower()
+    return answer in {"y", "yes"}
+
+
+def _run_comparison(
+    data, auto_report, manual_report, summaries, force_dir, participant,
+    plots=None, normalize=False, emg_unit=None, show=False,
+):
     automatic_data, manual_data = copy.deepcopy(data), copy.deepcopy(data)
     automatic_sync = synchronisation.synchronize_from_report(automatic_data, auto_report)
     manual_sync = synchronisation.synchronize_from_report(manual_data, manual_report)
@@ -377,6 +390,60 @@ def _run_comparison(data, auto_report, manual_report, summaries, force_dir, part
     for filename, table in tables.items():
         outcalc.save_table(table, summaries / filename)
 
+    # Use the same final plotting function as the main workflow, but plot the
+    # manually selected windows and write them into the separate comparison
+    # output tree. This keeps the visualization directly comparable to the
+    # automatic plots without touching the main output folder.
+    if plots is None:
+        plots = summaries.parent / "plots" / "final"
+    plots.mkdir(parents=True, exist_ok=True)
+    for direction in cfg.DIRECTIONS:
+        if direction not in manual_data:
+            continue
+        fig = plotting.make_figure(
+            direction,
+            manual_data[direction],
+            normalize=normalize,
+            emg_unit=emg_unit,
+            emg_outcomes=manual_emg,
+            cci_outcomes=manual_cci,
+            force_outcomes=manual_force,
+        )
+        html = plots / f"{direction}_climbing_{tag}.html"
+        fig.write_html(html, include_plotlyjs="cdn")
+        print(f"Saved manual-result plot {html}")
+        if show:
+            fig.show()
+
+
+def _run_bilateral_table_analysis(
+    root, automatic_summaries, manual_summaries, participant, output_folder
+):
+    """Refresh the bilateral comparison table when both result sets exist."""
+    tag = f"{cfg.PARTICIPANT_PREFIX}{participant:02d}"
+    required = (
+        automatic_summaries / f"emg_outcomes_{tag}.csv",
+        manual_summaries / f"emg_outcomes_automatic_windows_{tag}.csv",
+        manual_summaries / f"emg_outcomes_manual_windows_{tag}.csv",
+    )
+    missing = [path for path in required if not path.exists()]
+    if missing:
+        print(
+            "Bilateral comparison table not refreshed; missing result file(s): "
+            + ", ".join(str(path) for path in missing)
+        )
+        return None
+
+    from .analyze_window_comparison import write_participant_tables
+
+    output = output_subdirectory(
+        root, "bilateral_comparison_tables", output_folder
+    )
+    write_participant_tables(manual_summaries, output)
+    table = output / f"comparison_{tag}.csv"
+    print(f"Saved bilateral comparison table: {table}")
+    return table
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -396,6 +463,12 @@ def main():
             f"(default: {DEFAULT_REVIEW_OUTPUT_FOLDER})"
         ),
     )
+    parser.add_argument("--normalize", action="store_true",
+                        help="normalise envelopes to peak per muscle in manual-result plots")
+    parser.add_argument("--emg-unit", default=None,
+                        help="unit label for EMG axes in manual-result plots")
+    parser.add_argument("--show", action="store_true",
+                        help="also open the manual-result plots in the browser")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8051)
     args = parser.parse_args()
@@ -422,19 +495,60 @@ def main():
     if not _manual_report_is_reusable(auto_report, data):
         raise SystemExit(f"Automatic report is incomplete: {auto_report}")
     manual_report = _review_report_path(summaries, participant)
-    app = create_review_app(data, auto_report, manual_report)
-    print(f"Automatic input folder: {source_summaries.parent}")
-    print(f"Manual-review output folder: {summaries.parent}")
-    print(f"Automatic report: {auto_report}")
-    print(f"Manual comparison report: {manual_report}")
-    print("Save every condition, then stop the server with Ctrl+C to calculate comparisons.")
-    try:
-        app.run(host=args.host, port=args.port, debug=False)
-    except KeyboardInterrupt:
-        print("\nManual comparison interface closed.")
+    reuse_manual_windows = False
+    if manual_report.exists() and _review_complete(manual_report, data):
+        reuse_manual_windows = _ask_reuse_manual_windows(manual_report)
+        if reuse_manual_windows:
+            print("Reusing the saved manual windows; the review interface will be skipped.")
+        else:
+            print("Opening the manual review so the windows can be redone.")
+    elif manual_report.exists():
+        print(f"Existing manual climbing-window selections found: {manual_report}")
+        print(
+            "The saved file is incomplete, so it will be loaded into the review interface. "
+            "Saving a condition "
+            "again replaces only that condition's previous manual window."
+        )
+    else:
+        print("No saved manual climbing-window selections found; fresh defaults will be shown.")
+    if not reuse_manual_windows:
+        app = create_review_app(data, auto_report, manual_report)
+        print(f"Automatic input folder: {source_summaries.parent}")
+        print(f"Manual-review output folder: {summaries.parent}")
+        print(f"Automatic report: {auto_report}")
+        print(f"Manual comparison report: {manual_report}")
+        print("Save every condition, then stop the server with Ctrl+C to calculate comparisons.")
+        try:
+            app.run(host=args.host, port=args.port, debug=False)
+        except KeyboardInterrupt:
+            print("\nManual comparison interface closed.")
+    else:
+        print(f"Automatic input folder: {source_summaries.parent}")
+        print(f"Manual-review output folder: {summaries.parent}")
+        print(f"Automatic report: {auto_report}")
+        print(f"Manual comparison report: {manual_report}")
     if not _review_complete(manual_report, data):
         raise SystemExit("Comparison not calculated: not every condition has a saved manual window.")
-    _run_comparison(data, auto_report, manual_report, summaries, force_dir, participant)
+    plots = output_subdirectory(root, "plots/final", args.output_folder)
+    _run_comparison(
+        data,
+        auto_report,
+        manual_report,
+        summaries,
+        force_dir,
+        participant,
+        plots=plots,
+        normalize=args.normalize,
+        emg_unit=args.emg_unit,
+        show=args.show,
+    )
+    _run_bilateral_table_analysis(
+        root,
+        source_summaries,
+        summaries,
+        participant,
+        args.output_folder,
+    )
     print(f"Saved automatic/manual comparisons under {summaries}.")
 
 
