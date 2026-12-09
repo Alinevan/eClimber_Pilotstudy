@@ -170,6 +170,11 @@ outcomes. If the participant already has a manual-review report, its saved
 windows are detected at startup and the program asks whether to reuse them and
 run the remaining calculations/plots or reopen the review interface. Saving a
 condition again replaces only that condition's previous manual window.
+Conditions that were synchronized manually without peak detection in the
+automatic workflow inherit their saved automatic climbing window here; no
+synchronization peaks are expected for those conditions. Conditions that were
+skipped in the automatic workflow are listed as warnings and omitted from this
+secondary review until they are synchronized.
 The default manual start is exactly the synchronized final peak/dip. For
 vertical trials, the default end is the post-start maximum of the position
 signal; for horizontal trials, the default duration is 20 seconds. The single

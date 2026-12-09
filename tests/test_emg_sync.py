@@ -114,6 +114,38 @@ class EmgSyncCheckpointTests(unittest.TestCase):
 
         self.assertEqual(emg, [3.0, 23.0])
 
+    def test_manual_review_inherits_automatic_no_peak_window(self):
+        t = np.arange(0.0, 41.0, 1.0)
+        data = {
+            "horizontal": {
+                "emg": {75: {"t": t}},
+                "force": {75: {
+                    "t": t,
+                    "forces": pd.DataFrame({"Position": np.arange(41.0)}),
+                }},
+            }
+        }
+        automatic = {
+            "offset_s": 19.5,
+            "analysis_start_s": 23.0,
+            "analysis_end_s": 35.0,
+            "emg_window_start_s": 23.0,
+            "emg_window_end_s": 35.0,
+            "manual_climbing_window": True,
+            "peak_detection_used": False,
+            "position_channel": "Position",
+        }
+
+        emg, _crop, _bounds = _review_windows(
+            data, "horizontal|75", automatic
+        )
+        result, error = _manual_result(automatic, emg)
+
+        self.assertEqual(emg, [23.0, 35.0])
+        self.assertIsNone(error)
+        self.assertFalse(result["peak_detection_used"])
+        self.assertIn("without peak detection", result["manual_window_note"])
+
     def test_manual_review_keeps_peak_alignment_and_changes_window(self):
         automatic = {
             "offset_s": 2.0,

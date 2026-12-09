@@ -25,11 +25,12 @@ from . import io as data_loading
 from . import output_calculations as outcalc
 from . import plotting
 from . import synchronisation
-from .cli import _load_saved_crops, _manual_report_is_reusable, ask_participant, get_data_folder
+from .cli import _load_saved_crops, ask_participant, get_data_folder
 from .manual_synchronisation import (
     _condition_crop_bounds,
     _condition_label,
     _condition_values,
+    _is_manual_climbing_window,
     _make_stage_figure,
     _parse_condition,
     _report_path,
@@ -49,9 +50,18 @@ def _review_report_path(output_dir, participant):
 def _auto_result(report_path, condition):
     result = _saved_sync_result(report_path, condition)
     if result is None:
-        return None, "No synchronized automatic result is available."
-    if not result.get("emg_peaks_s") or not result.get("force_peaks_s"):
+        return None, "The condition was skipped or has no synchronized automatic result."
+    has_peaks = bool(result.get("emg_peaks_s")) and bool(result.get("force_peaks_s"))
+    if not has_peaks and not _is_manual_climbing_window(result):
         return None, "Automatic EMG peaks and force/position valleys are required."
+    if not has_peaks:
+        try:
+            start = float(result["analysis_start_s"])
+            end = float(result["analysis_end_s"])
+            if not np.isfinite(start) or not np.isfinite(end) or end <= start:
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            return None, "The saved no-peak manual window is incomplete."
     return result, None
 
 
@@ -63,46 +73,81 @@ def _clamp(window, bounds):
     return [min(selected_start, selected_end), max(selected_start, selected_end)]
 
 
+def _has_sync_peaks(result):
+    return bool(result.get("emg_peaks_s")) and bool(result.get("force_peaks_s"))
+
+
+def _saved_manual_window(result):
+    """Return the manual window saved by the automatic workflow."""
+    start = result.get("manual_emg_window_start_s", result.get("analysis_start_s"))
+    end = result.get("manual_emg_window_end_s", result.get("analysis_end_s"))
+    if start is None or end is None:
+        start = result.get("emg_window_start_s")
+        end = result.get("emg_window_end_s")
+    try:
+        start, end = float(start), float(end)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(start) or not np.isfinite(end) or end <= start:
+        return None
+    return [start, end]
+
+
 def _review_windows(data, condition, automatic, saved=None, already_synchronised=False):
     crop = _condition_crop_bounds(data, condition)
     offset = 0.0 if already_synchronised else float(automatic.get("offset_s", 0.0))
     direction, bws = _parse_condition(condition)
-    last_peak = float(automatic["emg_peaks_s"][-1])
-    emg_bounds = [max(crop["emg"][0], last_peak), crop["emg"][1]]
-    # Manual-review default: anchor the shared window directly on the final
-    # synchronized EMG peak / force-position dip. The automatic workflow keeps
-    # its own one-second calculation delay unchanged.
-    analysis_start = min(max(last_peak, emg_bounds[0]), emg_bounds[1])
+    # The default EMG slider only needs the final EMG peak. The complete
+    # synchronization display still requires both EMG and force events.
+    has_peaks = bool(automatic.get("emg_peaks_s"))
+    if has_peaks:
+        last_peak = float(automatic["emg_peaks_s"][-1])
+        emg_bounds = [max(crop["emg"][0], last_peak), crop["emg"][1]]
+        # Manual-review default: anchor the shared window directly on the final
+        # synchronized EMG peak / force-position dip. The automatic workflow keeps
+        # its own one-second calculation delay unchanged.
+        analysis_start = min(max(last_peak, emg_bounds[0]), emg_bounds[1])
 
-    # The EMG slider is the single source of truth for the manual climbing
-    # window. Its start is transferred as the same delay after the aligned
-    # last peak to the force signal; its end is transferred unchanged too.
-    emg_default_end = min(
-        analysis_start + float(cfg.MANUAL_REVIEW_HORIZONTAL_WINDOW_S),
-        emg_bounds[1],
-    )
-    if direction == "vertical":
-        force_entry = data[direction]["force"][bws]
-        force_bounds = [crop["force"][0], crop["force"][1]]
-        position_channel = (
-            automatic.get("position_channel")
-            or automatic.get("force_channel")
+        # The EMG slider is the single source of truth for the manual climbing
+        # window. Its start is transferred as the same delay after the aligned
+        # last peak to the force signal; its end is transferred unchanged too.
+        emg_default_end = min(
+            analysis_start + float(cfg.MANUAL_REVIEW_HORIZONTAL_WINDOW_S),
+            emg_bounds[1],
         )
-        if position_channel in force_entry["forces"]:
-            raw_t = np.asarray(force_entry["t"], dtype=float)
-            position = force_entry["forces"][position_channel].to_numpy(dtype=float)
-            aligned_t = raw_t + offset
-            valid = (
-                np.isfinite(aligned_t) & np.isfinite(position)
-                & (aligned_t >= analysis_start)
+        if direction == "vertical":
+            force_entry = data[direction]["force"][bws]
+            position_channel = (
+                automatic.get("position_channel")
+                or automatic.get("force_channel")
             )
-            if valid.any():
-                valid_indices = np.flatnonzero(valid)
-                candidate_end = float(aligned_t[valid_indices[np.argmax(position[valid])]])
-                if candidate_end > analysis_start:
-                    emg_default_end = min(max(candidate_end, emg_bounds[0]), emg_bounds[1])
+            if position_channel in force_entry["forces"]:
+                raw_t = np.asarray(force_entry["t"], dtype=float)
+                position = force_entry["forces"][position_channel].to_numpy(dtype=float)
+                aligned_t = raw_t + offset
+                valid = (
+                    np.isfinite(aligned_t) & np.isfinite(position)
+                    & (aligned_t >= analysis_start)
+                )
+                if valid.any():
+                    valid_indices = np.flatnonzero(valid)
+                    candidate_end = float(aligned_t[valid_indices[np.argmax(position[valid])]])
+                    if candidate_end > analysis_start:
+                        emg_default_end = min(
+                            max(candidate_end, emg_bounds[0]), emg_bounds[1]
+                        )
+        default_emg = [analysis_start, emg_default_end]
+    else:
+        inherited_window = _saved_manual_window(automatic)
+        if inherited_window is None:
+            raise ValueError(
+                f"{_condition_label(condition)} has no peak events and no saved manual window."
+            )
+        # This condition was already synchronized by the automatic workflow's
+        # manual start-to-start pathway. Inherit that exact window for review.
+        emg_bounds = [crop["emg"][0], crop["emg"][1]]
+        default_emg = inherited_window
 
-    default_emg = [analysis_start, emg_default_end]
     if saved:
         emg = [
             float(saved.get("manual_emg_window_start_s", default_emg[0])),
@@ -115,12 +160,16 @@ def _review_windows(data, condition, automatic, saved=None, already_synchronised
 
 def _manual_result(automatic, emg_window):
     emg_start, emg_end = sorted(map(float, emg_window))
-    last_peak = float(automatic["emg_peaks_s"][-1])
-    if emg_start < last_peak:
-        return None, (
-            f"The climbing-window start must be at or after the synchronized last "
-            f"EMG peak at {last_peak:.3f} s."
-        )
+    has_peaks = _has_sync_peaks(automatic)
+    if has_peaks:
+        last_peak = float(automatic["emg_peaks_s"][-1])
+        if emg_start < last_peak:
+            return None, (
+                f"The climbing-window start must be at or after the synchronized last "
+                f"EMG peak at {last_peak:.3f} s."
+            )
+    elif not _is_manual_climbing_window(automatic):
+        return None, "This condition has no synchronization peaks or inherited manual window."
     if emg_end <= emg_start:
         return None, "The selected EMG climbing window must have a positive duration."
     result = dict(automatic)
@@ -128,28 +177,51 @@ def _manual_result(automatic, emg_window):
         "sync_method": "manual_climbing_window_review",
         "manual_climbing_window": True,
         "manual_window_review": True,
-        "peak_detection_used": True,
-        "manual_window_note": "Climbing window was selected manually after peak/valley detection.",
+        "peak_detection_used": has_peaks,
+        "manual_window_note": (
+            "Climbing window was selected manually after peak/valley detection."
+            if has_peaks else
+            "Climbing window was selected manually without peak detection."
+        ),
         "manual_emg_window_start_s": emg_start,
         "manual_emg_window_end_s": emg_end,
         "manual_force_window_start_aligned_s": emg_start,
         "manual_force_window_end_aligned_s": emg_end,
-        "manual_start_delay_after_last_peak_s": emg_start - last_peak,
         "analysis_start_s": emg_start,
         "analysis_end_s": emg_end,
-        "analysis_window_method": "manual climbing window selected after automatic peak/valley synchronization",
+        "analysis_window_method": (
+            "manual climbing window selected after automatic peak/valley synchronization"
+            if has_peaks else
+            "manual climbing window inherited from automatic no-peak synchronization"
+        ),
         "synchronised": True,
     })
+    result["manual_start_delay_after_last_peak_s"] = (
+        emg_start - last_peak if has_peaks else np.nan
+    )
     return result, None
 
 
 def _synchronization_note(automatic, saved=False):
-    """Describe the fixed peak-based alignment shown in the review plots."""
+    """Describe the fixed alignment shown in the review plots."""
+    offset = float(automatic.get("offset_s", 0.0))
+    prefix = "Saved manual window loaded. " if saved else ""
+    if not _has_sync_peaks(automatic):
+        window = _saved_manual_window(automatic)
+        window_text = ""
+        if window is not None:
+            window_text = f" The inherited automatic window is {window[0]:.3f}–{window[1]:.3f} s."
+        return (
+            prefix
+            + "The automatic workflow synchronized this condition using manually "
+            "selected EMG/force windows without peak detection. No synchronization "
+            "peaks are available to display."
+            + window_text
+            + f" Force was shifted by {offset:+.3f} s."
+        )
     emg_peak = float(automatic["emg_peaks_s"][-1])
     force_dip = float(automatic["force_peaks_s"][-1])
-    offset = float(automatic.get("offset_s", 0.0))
     aligned_force_dip = force_dip + offset
-    prefix = "Saved manual window loaded. " if saved else ""
     return (
         prefix
         + "Automatic synchronization is fixed: the last EMG peak "
@@ -160,6 +232,57 @@ def _synchronization_note(automatic, saved=False):
     )
 
 
+def _manual_review_source_is_reusable(path, data):
+    """Validate an automatic report while allowing explicitly skipped rows."""
+    if not path.exists():
+        return False
+    try:
+        report = pd.read_csv(path)
+    except (OSError, pd.errors.ParserError):
+        return False
+    required = {"direction", "bws_percent", "offset_s", "analysis_start_s", "analysis_end_s"}
+    if not required.issubset(report.columns):
+        return False
+
+    has_reviewable = False
+    for condition in _condition_values(data):
+        direction, bws = _parse_condition(condition)
+        matches = report[
+            (report["direction"].astype(str) == direction)
+            & (pd.to_numeric(report["bws_percent"], errors="coerce") == bws)
+        ]
+        if matches.empty:
+            return False
+        row = matches.iloc[-1]
+        status = str(row.get("synchronised", "true")).strip().lower()
+        if status not in {"true", "1", "yes"}:
+            continue
+        try:
+            values = [
+                float(row[name])
+                for name in ("offset_s", "analysis_start_s", "analysis_end_s")
+            ]
+        except (TypeError, ValueError, KeyError):
+            return False
+        if not all(np.isfinite(value) for value in values) or values[2] <= values[1]:
+            return False
+        has_reviewable = True
+    return has_reviewable
+
+
+def _review_source_results(report_path, data):
+    """Return usable automatic results and skipped/unavailable conditions."""
+    automatic = {}
+    unavailable = []
+    for condition in _condition_values(data):
+        result, error = _auto_result(report_path, condition)
+        if result is None:
+            unavailable.append((condition, error))
+        else:
+            automatic[condition] = result
+    return automatic, unavailable
+
+
 def create_review_app(data, auto_report_path, review_report_path):
     # Apply exactly the same synchronization transformation as the main
     # workflow before constructing any review plots or selecting windows.
@@ -168,18 +291,13 @@ def create_review_app(data, auto_report_path, review_report_path):
         data, auto_report_path
     )
     synchronized_status = synchronized_report["synchronised"].astype(str).str.lower()
-    if synchronized_report.empty or not synchronized_status.isin({"true", "1", "yes"}).all():
-        raise SystemExit("The automatic report could not be applied to all review conditions.")
+    if synchronized_report.empty or not synchronized_status.isin({"true", "1", "yes"}).any():
+        raise SystemExit("The automatic report contains no synchronized conditions available for review.")
 
-    conditions = _condition_values(data)
+    automatic, unavailable = _review_source_results(auto_report_path, data)
+    conditions = list(automatic)
     if not conditions:
         raise SystemExit("No cropped EMG/force conditions are available.")
-    automatic = {}
-    for condition in conditions:
-        result, error = _auto_result(auto_report_path, condition)
-        if error:
-            raise SystemExit(f"{_condition_label(condition)}: {error}")
-        automatic[condition] = result
 
     first = conditions[0]
     first_saved = _saved_sync_result(review_report_path, first)
@@ -191,6 +309,19 @@ def create_review_app(data, auto_report_path, review_report_path):
 
     app = Dash(__name__)
     app.title = "Manual climbing-window comparison"
+    unavailable_warning = None
+    if unavailable:
+        labels = ", ".join(_condition_label(condition) for condition, _error in unavailable)
+        unavailable_warning = html.Div(
+            "Warning: these automatic conditions were skipped or have no usable "
+            f"synchronization and will not be reviewed here: {labels}",
+            style={
+                "color": "#8a1c1c",
+                "backgroundColor": "#fff1f1",
+                "padding": "8px",
+                "marginBottom": "12px",
+            },
+        )
     app.layout = html.Div([
         html.H2("Optional branch — manually select climbing windows"),
         html.P(
@@ -199,6 +330,7 @@ def create_review_app(data, auto_report_path, review_report_path):
             "is transferred to the synchronized force/position plot. The "
             "automatic report is not overwritten."
         ),
+        unavailable_warning,
         html.Div(id="review-progress", style={"fontWeight": "bold", "marginBottom": "4px"}),
         html.H3(id="review-condition"),
         html.Div(id="review-note", style={"marginBottom": "12px"}),
@@ -221,8 +353,10 @@ def create_review_app(data, auto_report_path, review_report_path):
         ),
         html.P(
             "The synchronized force/position window follows this EMG selection "
-            "exactly: the delay after the last detected peak and the selected "
-            "window length are transferred to force.",
+            "exactly. For peak-based conditions, the start is transferred relative "
+            "to the fixed synchronization event; for no-peak conditions, the "
+            "manual window saved in the automatic workflow is inherited as the "
+            "starting point.",
             style={"marginTop": "12px", "color": "#444"},
         ),
         html.H4("Synchronized force/position climbing window"),
@@ -310,14 +444,25 @@ def create_review_app(data, auto_report_path, review_report_path):
         if error:
             return index, error
         _save_report(review_report_path, result)
-        status = (
-            f"Saved {_condition_label(condition)}.\n"
-            f"Automatic force offset retained: {result['offset_s']:+.3f} s\n"
-            f"Delay after synchronized last peak: "
-            f"{result['manual_start_delay_after_last_peak_s']:.3f} s\n"
+        status_lines = [
+            f"Saved {_condition_label(condition)}.",
+            f"Automatic force offset retained: {result['offset_s']:+.3f} s",
+        ]
+        if _has_sync_peaks(automatic[condition]):
+            status_lines.append(
+                "Delay after synchronized last peak: "
+                f"{result['manual_start_delay_after_last_peak_s']:.3f} s"
+            )
+        else:
+            status_lines.append(
+                "No synchronization peaks were available; the automatic no-peak "
+                "manual window was inherited."
+            )
+        status_lines.append(
             f"Manual climbing window: {result['analysis_start_s']:.3f}–"
             f"{result['analysis_end_s']:.3f} s"
         )
+        status = "\n".join(status_lines)
         if index < len(conditions) - 1:
             return index + 1, status + "\nContinue with the next condition."
         return index, status + "\nAll manual windows saved. Close the server to calculate comparisons."
@@ -346,10 +491,11 @@ def _comparison_table(automatic, manual, keys):
     return merged
 
 
-def _review_complete(path, data):
-    return bool(_condition_values(data)) and all(
+def _review_complete(path, data, conditions=None):
+    conditions = list(conditions if conditions is not None else _condition_values(data))
+    return bool(conditions) and all(
         _saved_sync_result(path, condition) is not None
-        for condition in _condition_values(data)
+        for condition in conditions
     )
 
 
@@ -492,11 +638,19 @@ def main():
     if missing:
         raise SystemExit("Saved crop files could not be loaded for: " + ", ".join(missing))
     auto_report = args.auto_report or _report_path(source_summaries, participant)
-    if not _manual_report_is_reusable(auto_report, data):
+    if not _manual_review_source_is_reusable(auto_report, data):
         raise SystemExit(f"Automatic report is incomplete: {auto_report}")
+    automatic_source, unavailable = _review_source_results(auto_report, data)
+    review_conditions = list(automatic_source)
+    if unavailable:
+        labels = ", ".join(_condition_label(condition) for condition, _error in unavailable)
+        print(
+            "WARNING: the following automatic conditions were skipped or have no "
+            f"usable synchronization and will be omitted from manual review: {labels}"
+        )
     manual_report = _review_report_path(summaries, participant)
     reuse_manual_windows = False
-    if manual_report.exists() and _review_complete(manual_report, data):
+    if manual_report.exists() and _review_complete(manual_report, data, review_conditions):
         reuse_manual_windows = _ask_reuse_manual_windows(manual_report)
         if reuse_manual_windows:
             print("Reusing the saved manual windows; the review interface will be skipped.")
@@ -527,8 +681,10 @@ def main():
         print(f"Manual-review output folder: {summaries.parent}")
         print(f"Automatic report: {auto_report}")
         print(f"Manual comparison report: {manual_report}")
-    if not _review_complete(manual_report, data):
-        raise SystemExit("Comparison not calculated: not every condition has a saved manual window.")
+    if not _review_complete(manual_report, data, review_conditions):
+        raise SystemExit(
+            "Comparison not calculated: not every reviewable condition has a saved manual window."
+        )
     plots = output_subdirectory(root, "plots/final", args.output_folder)
     _run_comparison(
         data,
