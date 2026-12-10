@@ -26,8 +26,8 @@ from common.participants import participant_tag
 from common.paths import output_subdirectory, resolve_data_root
 
 from . import config as cfg
-from . import emg_processing, io as data_loading, output_calculations as outcalc
-from . import plotting, synchronisation
+from . import emg_processing, force_plotting, io as data_loading
+from . import output_calculations as outcalc, plotting, synchronisation
 
 
 def get_data_folder(explicit=None):
@@ -185,6 +185,19 @@ def _load_saved_crops(data, summaries, participant):
     return loaded, missing
 
 
+def _load_force_outcome_summaries(summaries):
+    """Load all participant force summaries available in the output folder."""
+    tables = []
+    for path in sorted(summaries.glob("force_outcomes_P*.csv")):
+        try:
+            table = pd.read_csv(path)
+        except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError):
+            continue
+        if not table.empty:
+            tables.append(table)
+    return pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", type=Path, help="optional override for the configured data folder")
@@ -207,7 +220,8 @@ def main():
     participant = ask_participant(available)
     tag = participant_tag(participant)
 
-    plots = output_subdirectory(root, "plots/final", cfg.OUTPUT_FOLDER)
+    emg_plots = output_subdirectory(root, "plots/final_emg", cfg.OUTPUT_FOLDER)
+    force_plots = output_subdirectory(root, "plots/final_force", cfg.OUTPUT_FOLDER)
     summaries = output_subdirectory(root, "summaries", cfg.OUTPUT_FOLDER)
 
     print(f"\n1. Loading data of {tag}")
@@ -301,22 +315,39 @@ def main():
         if direction not in data:
             print(f"No data for {direction} climbing.")
             continue
-        fig = plotting.make_figure(direction, data[direction],
-                                   normalize=args.normalize, emg_unit=args.emg_unit,
-                                   emg_outcomes=emg_outcomes,
-                                   cci_outcomes=cci_outcomes,
-                                   force_outcomes=force_outcomes)
-        html = plots / f"{direction}_climbing_{tag}.html"
+        fig = plotting.make_figure(
+            direction,
+            data[direction],
+            normalize=args.normalize,
+            emg_unit=args.emg_unit,
+            emg_outcomes=emg_outcomes,
+            cci_outcomes=cci_outcomes,
+            include_force=False,
+        )
+        html = emg_plots / f"{direction}_climbing_{tag}.html"
         fig.write_html(html, include_plotlyjs="cdn")
         print(f"Saved {html}")
         if args.show:
             fig.show()
+
+    force_fig = force_plotting.make_force_figure(force_outcomes, participant=tag)
+    force_html = force_plots / f"force_summary_{tag}.html"
+    force_fig.write_html(force_html, include_plotlyjs="cdn")
+    print(f"Saved {force_html}")
+    if args.show:
+        force_fig.show()
 
     print("7. Output calculations")
     outcalc.save_table(outcalc.rms_table(data), summaries / f"emg_rms_summary_{tag}.csv")
     outcalc.save_table(emg_outcomes, summaries / f"emg_outcomes_{tag}.csv")
     outcalc.save_table(cci_outcomes, summaries / f"cci_outcomes_{tag}.csv")
     outcalc.save_table(force_outcomes, summaries / f"force_outcomes_{tag}.csv")
+
+    all_force_outcomes = _load_force_outcome_summaries(summaries)
+    force_summary_fig = force_plotting.make_force_summary_figure(all_force_outcomes)
+    force_summary_html = force_plots / "force_summary_all_participants.html"
+    force_summary_fig.write_html(force_summary_html, include_plotlyjs="cdn")
+    print(f"Saved {force_summary_html}")
 
 
 if __name__ == "__main__":

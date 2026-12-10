@@ -144,7 +144,8 @@ def _display_muscle_name(muscle):
 
 
 def make_figure(direction, d, normalize=False, emg_unit=None,
-                emg_outcomes=None, cci_outcomes=None, force_outcomes=None):
+                emg_outcomes=None, cci_outcomes=None, force_outcomes=None,
+                include_force=True):
     emg, force = d["emg"], d["force"]
     if emg_unit is None:
         emg_unit = next((c["unit"] for c in emg.values() if c.get("unit")), "µV")
@@ -157,10 +158,11 @@ def make_figure(direction, d, normalize=False, emg_unit=None,
     muscles = [m for m in cfg.EMG_LABELS if m in available_muscles]
     muscles.extend(sorted(available_muscles - set(muscles)))
     force_cols = []
-    for c in force.values():
-        for col in c["forces"].columns:
-            if col not in force_cols:
-                force_cols.append(col)
+    if include_force:
+        for c in force.values():
+            for col in c["forces"].columns:
+                if col not in force_cols:
+                    force_cols.append(col)
 
     # Normalisation: peak envelope per muscle across all conditions of this direction
     peak = {}
@@ -170,8 +172,9 @@ def make_figure(direction, d, normalize=False, emg_unit=None,
                     if m in c["env"] and np.isfinite(c["env"][m]).any()]
             peak[m] = max(vals) if vals and max(vals) > 0 else 1.0
 
-    titles = [f"EMG envelope: {cfg.EMG_DISPLAY_LABELS.get(m, m)}" for m in muscles] \
-        + [f"Force: {c}" for c in force_cols]
+    titles = [f"EMG envelope: {cfg.EMG_DISPLAY_LABELS.get(m, m)}" for m in muscles]
+    if include_force:
+        titles += [f"Force: {c}" for c in force_cols]
 
     # The summary panels use bilateral values to match the paper's primary
     # outcomes. Left/right values remain available in the CSV summaries.
@@ -212,7 +215,7 @@ def make_figure(direction, d, normalize=False, emg_unit=None,
                 "CCI (%)", ["Left CCI", "Right CCI", "Bilateral CCI"],
             ))
 
-    if force_outcomes is not None and not force_outcomes.empty:
+    if include_force and force_outcomes is not None and not force_outcomes.empty:
         force_rows = force_outcomes[
             force_outcomes["direction"].astype(str) == str(direction)
         ]
@@ -403,8 +406,11 @@ def make_figure(direction, d, normalize=False, emg_unit=None,
     if n_time >= 1:
         fig.update_xaxes(title_text="Time (s)", row=n_time, col=1)
 
-    missing = [f"{k} {b}%" for k, src in (("EMG", emg), ("Force", force))
-               for b in sorted(set(conditions) | set(cfg.EXPECTED_BWS)) if b not in src]
+    missing = [f"EMG {b}%" for b in sorted(set(conditions) | set(cfg.EXPECTED_BWS))
+               if b not in emg]
+    if include_force:
+        missing += [f"Force {b}%" for b in sorted(set(conditions) | set(cfg.EXPECTED_BWS))
+                    if b not in force]
 
     # Synchronisation is successful only when both the EMG and force-side
     # sync peaks were found for the same BWS condition.
@@ -433,11 +439,16 @@ def make_figure(direction, d, normalize=False, emg_unit=None,
     if sync_failed:
         status_lines.append(f"Synchronization failed for: {', '.join(sync_failed)}")
     subtitle = "".join(f"<br><sup>{line}</sup>" for line in status_lines)
+    title_text = (
+        f"{direction.capitalize()} climbing: EMG by body weight support{subtitle}"
+        if not include_force else
+        f"{direction.capitalize()} climbing: EMG and force by body weight support{subtitle}"
+    )
 
     fig.update_layout(
         # Keep the title and missing-condition message above the legend.
         title=dict(
-            text=f"{direction.capitalize()} climbing: EMG and force by body weight support{subtitle}",
+            text=title_text,
             x=0.5,
             xanchor="center",
             y=0.99,

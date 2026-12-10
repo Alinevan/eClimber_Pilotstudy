@@ -37,8 +37,37 @@ def _bws_from_header(value):
     return numeric if numeric in cfg.EXPECTED_BWS else None
 
 
+def _condition_from_header(value):
+    """Parse condition headers such as ``HOR25`` and ``VERT75``."""
+    if pd.isna(value):
+        return None
+    compact = re.sub(r"[^a-z0-9]", "", str(value).strip().lower())
+    match = re.fullmatch(
+        r"(horizontal|vertical|lateral|hor|vert|lat)(25|50|75)", compact
+    )
+    if not match:
+        return None
+    direction = cfg.DIRECTION_ALIASES[match.group(1)]
+    return direction, int(match.group(2))
+
+
+def _is_body_weight_header(value):
+    """Return whether an Excel header identifies participant body weight."""
+    if pd.isna(value):
+        return False
+    compact = re.sub(r"[^a-z]", "", str(value).strip().lower())
+    return compact in {"bodyweight", "weight"}
+
+
 def load_nominal_force_values(force_dir):
-    """Read target settings in kg from the participant/BWS Excel lookup table."""
+    """Read participant- and condition-specific target settings in kg.
+
+    The lookup table stores conditions in the first row (for example ``HOR25``)
+    and participants in the first column. The final body-weight column is kept
+    as metadata for the outcome table; nominal force comparisons use the
+    condition-specific target setting rather than recomputing it from body
+    weight.
+    """
     path = Path(force_dir) / cfg.NOMINAL_FORCE_FILENAME
     if not path.exists():
         raise FileNotFoundError(f"Nominal-force lookup file not found: {path}")
@@ -47,23 +76,33 @@ def load_nominal_force_values(force_dir):
     if raw.empty or raw.shape[0] < 2 or raw.shape[1] < 2:
         raise ValueError(f"Nominal-force lookup file is empty or incomplete: {path}")
 
-    columns = {}
+    condition_columns = {}
+    body_weight_column = None
     for column in range(1, raw.shape[1]):
-        bws = _bws_from_header(raw.iat[0, column])
-        if bws is not None:
-            columns[bws] = column
-    if not columns:
-        raise ValueError(f"No 25%, 50%, or 75% headers found in {path}")
+        condition = _condition_from_header(raw.iat[0, column])
+        if condition is not None:
+            condition_columns[condition] = column
+        elif _is_body_weight_header(raw.iat[0, column]):
+            body_weight_column = column
+    if not condition_columns:
+        raise ValueError(f"No HOR/VERT condition headers found in {path}")
 
     values = {}
     for row in range(1, raw.shape[0]):
         participant = _participant_number(raw.iat[row, 0])
         if participant is None:
             continue
-        values[participant] = {}
-        for bws, column in columns.items():
+        values[participant] = {direction: {} for direction in cfg.DIRECTIONS}
+        for (direction, bws), column in condition_columns.items():
             value = pd.to_numeric(raw.iat[row, column], errors="coerce")
-            values[participant][bws] = float(value) if pd.notna(value) else np.nan
+            values[participant][direction][bws] = (
+                float(value) if pd.notna(value) else np.nan
+            )
+        if body_weight_column is not None:
+            body_weight = pd.to_numeric(raw.iat[row, body_weight_column], errors="coerce")
+            values[participant]["body_weight_kg"] = (
+                float(body_weight) if pd.notna(body_weight) else np.nan
+            )
     return values
 
 
@@ -232,7 +271,8 @@ def force_outcomes_table(data, sync_report, force_dir, participant):
                 issues.append(f"{direction} {bws}%: no measured force samples in window")
                 continue
 
-            target_kg = participant_values.get(bws, np.nan)
+            target_kg = participant_values.get(direction, {}).get(bws, np.nan)
+            body_weight_kg = participant_values.get("body_weight_kg", np.nan)
             nominal_force = (target_kg * cfg.NOMINAL_FORCE_KG_TO_N
                              if np.isfinite(target_kg) else np.nan)
             mean_force = float(np.mean(values))
@@ -251,6 +291,7 @@ def force_outcomes_table(data, sync_report, force_dir, participant):
                 "direction": direction,
                 "bws_percent": bws,
                 "target_setting_kg": target_kg,
+                "body_weight_kg": body_weight_kg,
                 "nominal_force_N": nominal_force,
                 "mean_force_N": mean_force,
                 "actual_to_nominal_ratio": ratio,

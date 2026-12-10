@@ -11,7 +11,7 @@ FORCE_FS_DEFAULT = 1000.0      # used only if a force CSV has no time column
 FORCE_LP_HZ = None             # e.g. 10.0 to low-pass the force; None = raw
 FORCE_OUTCOME_COLUMN = "Force Actual__N"  # measured rope force for force outcomes
 FORCE_MEASURED_SCALE = 10.0    # exported measured-force values are one-tenth of N
-NOMINAL_FORCE_FILENAME = "Nominal_F_Values.xlsx"
+NOMINAL_FORCE_FILENAME = "Nominal_Forces.xlsx"
 NOMINAL_FORCE_KG_TO_N = 10.0   # eClimber protocol: 10 N per kilogram setting
 
 # --- EMG outcomes ---

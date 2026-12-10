@@ -121,17 +121,23 @@ After the synchronized climbing windows are applied, the workflow retains the
 raw windowed EMG outcomes and also calculates paper-style normalized outcomes.
 The outputs include side-specific and bilateral mean envelope amplitude, RMS,
 and integrated EMG, as well as biceps-triceps CCI. Force outcomes use the
-`Force Actual__N` column, converts the exported measured values to N with the
-configured scale factor, and reads nominal target settings in kilograms from
-`Force/Nominal_F_Values.xlsx`; those settings are converted with the protocol's
-10 N/kg factor. The force summary includes mean force, actual/nominal ratio,
-SD, SD as a percentage of nominal force, CV, peak force, and RMSE.
+`Force Actual__N` column, convert the exported measured values to N with the
+configured scale factor, and read the participant- and condition-specific
+nominal target settings in kilograms from `Force/Nominal_Forces.xlsx`. The
+settings are converted with the protocol's 10 N/kg factor. The force summary
+includes mean force, actual/nominal ratio, SD, SD as a percentage of nominal
+force, CV, peak force, and RMSE.
 
 The additional summary files are written under `output/summaries/`:
 
 - `emg_outcomes_P##.csv` — raw and normalized EMG outcomes for left, right, and bilateral values;
 - `cci_outcomes_P##.csv` — left, right, and bilateral biceps-triceps CCI; and
 - `force_outcomes_P##.csv` — target lookup, force-delivery outcomes, and climbing-window start, end, and duration.
+
+Final interactive figures are separated by modality under `output/plots/`:
+
+- `final_emg/` contains one EMG/CCI HTML figure per direction and participant;
+- `final_force/` contains one force summary HTML figure per participant plus `force_summary_all_participants.html`; each figure uses target-attainment dots, mean force versus nominal force with SD, and condition-level CV dots.
 
 The paper-style four-panel EMG activation figure can be rebuilt from the saved
 outcome summaries without rerunning the analysis windows:
@@ -207,8 +213,9 @@ All generated output is organized into two folders:
 ```text
 output/
 ├── plots/
-│   ├── raw/     raw-data HTML figures
-│   └── final/   processed EMG/force HTML figures
+│   ├── raw/         raw-data HTML figures
+│   ├── final_emg/   processed EMG/CCI HTML figures
+│   └── final_force/ force summary HTML figures
 ├── summaries/   EMG/force CSV, text, and synchronization outputs
 └── usability_questionnaire/  questionnaire CSV, Excel, and text outputs
 ```
