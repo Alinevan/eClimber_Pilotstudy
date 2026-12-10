@@ -133,6 +133,52 @@ The additional summary files are written under `output/summaries/`:
 - `cci_outcomes_P##.csv` — left, right, and bilateral biceps-triceps CCI; and
 - `force_outcomes_P##.csv` — target lookup, force-delivery outcomes, and climbing-window start, end, and duration.
 
+<<<<<<< Updated upstream
+=======
+To create a pooled Excel workbook comparing the automatic and manual windows,
+run:
+
+~~~text
+python -m emg_force.comparison_workbook \
+  --source /path/to/Data_Analysis/output_manual_window_comparison/bilateral_comparison_tables \
+  --output /path/to/Data_Analysis/output_manual_window_comparison/bilateral_comparison_tables/Comparison_manual_vs_automatic_summary.xlsx
+~~~
+
+The new workbook leaves existing workbooks untouched and contains pooled
+participant/condition sheets for window length, normalized mean envelope,
+normalized iEMG, raw RMS, their summaries, and normalization references. The
+window-length sheet is ordered by condition, BWS level (25, 50, then 75), and
+participant and contains only the manual-versus-automatic percentage difference
+for the climbing-window length. Its summary sheet reports the mean, median,
+minimum, and maximum percentage difference for each condition, pooling all BWS
+levels and participants. The EMG detail
+sheets are ordered by condition, BWS level, muscle, and participant, and show
+only the manual-versus-automatic percentage difference. Their summary sheets
+report percentage-difference statistics across participants. The envelope and
+RMS summaries pool directions and BWS levels within each muscle, while the iEMG
+summary reports horizontal and vertical separately within each muscle, pooling
+BWS levels. Each run of the comparison command also regenerates
+`window_length_percentage_difference_scatter.html` and
+`normalized_envelope_percentage_difference_scatter.html` in the same
+comparison folder. The normalized-envelope file contains one panel per muscle
+with ±5% dashed reference lines and a 0% reference line. Separate
+`normalized_iemg_percentage_difference_scatter.html` and
+`raw_rms_percentage_difference_scatter.html` files are also regenerated with
+one panel per muscle and the same ±5%/0% reference lines.
+P05 and P03 horizontal BWS 75% and vertical BWS 25% observations are excluded
+from pooled summaries and plots; P03 horizontal BWS 25% is retained. The
+detailed participant-level sheets retain the available observations. The
+envelope, iEMG, and RMS summary sheets also report the number of included
+percentage-difference values outside the −5% to +5% interval for each muscle
+summary row, together with the percentage that count represents of the row's
+total measurements.
+
+Final interactive figures are separated by modality under `output/plots/`:
+
+- `final_emg/` contains one EMG/CCI HTML figure per direction and participant;
+- `final_force/` contains one force summary HTML figure per participant plus `force_summary_all_participants.html`; each figure uses target-attainment dots, mean force versus nominal force with SD, and condition-level CV dots.
+
+>>>>>>> Stashed changes
 The paper-style four-panel EMG activation figure can be rebuilt from the saved
 outcome summaries without rerunning the analysis windows:
 
