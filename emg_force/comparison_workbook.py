@@ -51,6 +51,11 @@ def include_in_summary_and_plots(row: dict[str, object]) -> bool:
     bws = str(row.get("bws_percent", ""))
     if participant == "P05":
         return False
+    if participant == "P04" and (
+        (direction == "horizontal" and bws == "50")
+        or (direction == "vertical" and bws == "25")
+    ):
+        return False
     return not (
         participant == "P03"
         and (
@@ -547,23 +552,20 @@ def make_sheets(
     ]
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-    outcomes, references = load_rows(args.source)
-    write_workbook(args.output, make_sheets(outcomes, references))
-    print(f"Saved comparison workbook to {args.output}")
+def write_comparison_outputs(source: Path, output: Path) -> None:
+    """Write the pooled workbook and all pooled comparison plots."""
+    outcomes, references = load_rows(source)
+    write_workbook(output, make_sheets(outcomes, references))
+    print(f"Saved comparison workbook to {output}")
     from .window_length_plot import write_plot
 
-    html_output = args.output.with_name(
+    html_output = output.with_name(
         "window_length_percentage_difference_scatter.html"
     )
     write_plot(outcomes, html_output)
     from .percentage_difference_plots import write_plot as write_muscle_window_plot
 
-    envelope_html_output = args.output.with_name(
+    envelope_html_output = output.with_name(
         "normalized_envelope_percentage_difference_scatter.html"
     )
     write_muscle_window_plot(
@@ -572,7 +574,7 @@ def main() -> None:
         include_window=False,
         title="Normalized mean-envelope percentage differences",
     )
-    iemg_html_output = args.output.with_name(
+    iemg_html_output = output.with_name(
         "normalized_iemg_percentage_difference_scatter.html"
     )
     write_muscle_window_plot(
@@ -583,7 +585,7 @@ def main() -> None:
         include_window=False,
         title="Normalized iEMG percentage differences",
     )
-    rms_html_output = args.output.with_name(
+    rms_html_output = output.with_name(
         "raw_rms_percentage_difference_scatter.html"
     )
     write_muscle_window_plot(
@@ -594,6 +596,14 @@ def main() -> None:
         include_window=False,
         title="Raw RMS percentage differences",
     )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    write_comparison_outputs(args.source, args.output)
 
 
 if __name__ == "__main__":

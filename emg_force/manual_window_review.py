@@ -588,6 +588,10 @@ def _run_bilateral_table_analysis(
     write_participant_tables(manual_summaries, output)
     table = output / f"comparison_{tag}.csv"
     print(f"Saved bilateral comparison table: {table}")
+    from .comparison_workbook import write_comparison_outputs
+
+    workbook = output / "Comparison_manual_vs_automatic_summary.xlsx"
+    write_comparison_outputs(output, workbook)
     return table
 
 

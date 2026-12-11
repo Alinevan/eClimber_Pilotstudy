@@ -123,7 +123,7 @@ The outputs include side-specific and bilateral mean envelope amplitude, RMS,
 and integrated EMG, as well as biceps-triceps CCI. Force outcomes use the
 `Force Actual__N` column, converts the exported measured values to N with the
 configured scale factor, and reads nominal target settings in kilograms from
-`Force/Nominal_F_Values.xlsx`; those settings are converted with the protocol's
+`Force/Nominal_Forces.xlsx`; those settings are converted with the protocol's
 10 N/kg factor. The force summary includes mean force, actual/nominal ratio,
 SD, SD as a percentage of nominal force, CV, peak force, and RMSE.
 
@@ -165,9 +165,10 @@ with ±5% dashed reference lines and a 0% reference line. Separate
 `normalized_iemg_percentage_difference_scatter.html` and
 `raw_rms_percentage_difference_scatter.html` files are also regenerated with
 one panel per muscle and the same ±5%/0% reference lines.
-P05 and P03 horizontal BWS 75% and vertical BWS 25% observations are excluded
-from pooled summaries and plots; P03 horizontal BWS 25% is retained. The
-detailed participant-level sheets retain the available observations. The
+P05, P03 horizontal BWS 75%, P03 vertical BWS 25%, P04 horizontal BWS 50%,
+and P04 vertical BWS 25% observations are excluded from pooled summaries and
+plots; P03 horizontal BWS 25% is retained. The detailed participant-level
+sheets retain the available observations. The
 envelope, iEMG, and RMS summary sheets also report the number of included
 percentage-difference values outside the −5% to +5% interval for each muscle
 summary row, together with the percentage that count represents of the row's
